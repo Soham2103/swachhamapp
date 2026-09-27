@@ -16,6 +16,7 @@ import {
   getInvoiceForBusiness,
 } from '../services/invoiceHistory.service';
 import { renderInvoicePdf, invoiceFileName } from '../services/invoicePdf.service';
+import { createDirectEntry } from '../services/directEntry.service';
 import {
   buildWalkingOrderTemplate,
   walkingOrderTemplateFileName,
@@ -573,6 +574,76 @@ router.post(
         res,
         result,
         `Walking orders successfully added for ${result.order_date}.`,
+        201
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /api/super-admin/business-account/:businessId/direct-entry
+ *   { order_date, order_time?, laundry_type, order_type,
+ *     items: [{ item_id, service_id, quantity }] }
+ *
+ * `order_date` and `order_time` together are when the order HAPPENED; they
+ * become `created_at`, which is what the invoice and every report file it
+ * under. Omitting the time gives midday — see `normaliseOrderTime`.
+ *
+ * DIRECT ENTRY BY ADMIN — the same backdated order the walking-order import
+ * creates, entered by picking items on screen instead of uploading a sheet.
+ * Mounted beside that import rather than on its own router because it acts on
+ * the same business and needs the same `assertBusiness` and laundry-type
+ * parsing; see `directEntry.service` for why it is a normal order.
+ *
+ * Every line is re-validated against the catalogue and the price list inside
+ * the service, and the write is one transaction.
+ */
+router.post(
+  '/business-account/:businessId/direct-entry',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const business = await assertBusiness(req.params.businessId);
+
+      const laundryType = parseLaundryType(req.body?.laundry_type);
+      if (!laundryType) {
+        throw new AppError('A laundry type is required.', 400);
+      }
+
+      /*
+       * Regular and Express as the screen labels them are `standard` and
+       * `quick` in the column's enum. Mapped here rather than in the client
+       * so the API speaks the schema's own words.
+       */
+      // Absent means Regular: the screen defaults that radio, and an entry
+      // that simply did not say is the ordinary case, not an error.
+      const rawType = (asString(req.body?.order_type) ?? '').toLowerCase();
+      const orderType =
+        rawType === 'quick' || rawType === 'express'
+          ? 'quick'
+          : rawType === 'standard' || rawType === 'regular' || rawType === ''
+            ? 'standard'
+            : null;
+      if (!orderType) {
+        throw new AppError('order_type must be Regular or Express.', 400);
+      }
+
+      const result = await createDirectEntry(
+        business.id,
+        req.body?.order_date,
+        req.body?.order_time,
+        laundryType,
+        orderType,
+        req.body?.items,
+        authReq.user!.id
+      );
+
+      sendSuccess(
+        res,
+        result,
+        `Order ${result.order_number} created for ${result.order_date}.`,
         201
       );
     } catch (error) {

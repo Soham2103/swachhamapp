@@ -175,14 +175,31 @@ export function renderInvoicePdf(invoice: GstInvoice): Promise<Buffer> {
     doc.fillColor(BLUE).font('Helvetica-Bold').fontSize(9.5).text('Bill To', left, y);
     let leftY = doc.y + 3;
 
+    /*
+     * THE ESTABLISHMENT NAME LEADS, THE LEGAL NAME SITS BENEATH IT.
+     *
+     * These two were the other way round: the legal name took the bold
+     * 10.5pt line and the establishment name the muted 8.5pt one. They have
+     * swapped places and styles and nothing else about the block moved --
+     * same left edge, same width, same two fonts and sizes, and the second
+     * line still appears only when the two names actually differ.
+     *
+     * `customer.name` IS the establishment name; `buildInvoice` resolves it
+     * as `establishment_name || name` (see the note on the file's naming).
+     * The fallback is reversed with the order, so a business holding only
+     * one of the two still gets it on the prominent line rather than
+     * leaving that line blank.
+     */
     doc.fillColor(TEXT).font('Helvetica-Bold').fontSize(10.5)
-      .text(invoice.customer.legal_name || invoice.customer.name, left, leftY, { width: width / 2 - 14 });
+      // `legal_name` is nullable where `name` is not, so the chain ends in ''
+      // rather than letting a null reach the renderer.
+      .text(invoice.customer.name || invoice.customer.legal_name || '', left, leftY, { width: width / 2 - 14 });
     leftY = doc.y;
 
-    // The trading name earns a line only when it differs from the legal one.
+    // The legal name earns a line only when it differs from the trading one.
     if (invoice.customer.legal_name && invoice.customer.legal_name !== invoice.customer.name) {
       doc.font('Helvetica').fontSize(8.5).fillColor(MUTED)
-        .text(invoice.customer.name, left, leftY, { width: width / 2 - 14 });
+        .text(invoice.customer.legal_name, left, leftY, { width: width / 2 - 14 });
       leftY = doc.y;
     }
 

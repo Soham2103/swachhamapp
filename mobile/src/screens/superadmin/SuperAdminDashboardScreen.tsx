@@ -338,6 +338,19 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
           <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
         </TouchableOpacity>
 
+        {/* Direct Entry: an order taken at the counter, typed in afterwards
+            against the date it actually happened. Beside Business Account
+            because it is the same job from the other end -- that screen reads
+            a business's orders, this one records one that was missed. */}
+        <TouchableOpacity
+          style={[styles.wideAction, { marginBottom: SPACING.sm }]}
+          onPress={() => navigation.navigate('SuperAdminDirectEntry')}
+        >
+          <Ionicons name="create-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.wideActionText}>Direct Entry By Admin</Text>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
+        </TouchableOpacity>
+
         {/* Price List: the customer list and the per-business lists, both
             behind one entry because they are one job. */}
         <TouchableOpacity

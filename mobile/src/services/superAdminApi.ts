@@ -238,6 +238,20 @@ export interface LaundryTypeOption {
  * null for an item that has no price at this type yet — the list deliberately
  * includes those so "not set" is visible rather than missing.
  */
+/** What a Direct Entry By Admin submission returns. */
+export interface DirectEntryResult {
+  order_id: string;
+  order_number: string;
+  business_name: string;
+  order_date: string;
+  order_time: string;
+  laundry_type_label: string;
+  order_type: 'standard' | 'quick';
+  items_entered: number;
+  total_quantity: number;
+  total_amount: number;
+}
+
 export interface BusinessPrice {
   id: string | null;
   business_id: string;
@@ -1554,6 +1568,32 @@ const superAdminApi = {
     const res = await apiClient.get<ApiResponse<BusinessPrice[]>>(
       `/api/super-admin/prices/businesses/${businessId}`,
       { params: { laundry_type: laundryType, search } }
+    );
+    return res.data.data;
+  },
+
+  /**
+   * DIRECT ENTRY BY ADMIN — a backdated order typed in rather than imported.
+   *
+   * The same outcome as the walking-order Excel import, reached by picking
+   * items on screen. `service_id` is sent on every line: most items carry
+   * more than one service and are priced per service, so the server cannot
+   * infer it. The screen resolves it silently when the item has exactly one.
+   */
+  createDirectEntry: async (
+    businessId: string,
+    payload: {
+      order_date: string;
+      /** `HH:MM`, when the order was taken. Omitted means midday. */
+      order_time: string;
+      laundry_type: LaundryTypeValue;
+      order_type: 'standard' | 'quick';
+      items: Array<{ item_id: string; service_id: string; quantity: number }>;
+    }
+  ): Promise<DirectEntryResult> => {
+    const res = await apiClient.post<ApiResponse<DirectEntryResult>>(
+      `/api/super-admin/business-account/${businessId}/direct-entry`,
+      payload
     );
     return res.data.data;
   },
