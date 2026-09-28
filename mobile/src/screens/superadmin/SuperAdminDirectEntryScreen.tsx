@@ -20,10 +20,9 @@ import superAdminApi, {
   LaundryTypeValue,
 } from '../../services/superAdminApi';
 import { extractErrorMessage } from '../../services/api';
-import DateStrip from '../../components/business/DateStrip';
+import SorterCalendar from '../../components/sorter/SorterCalendar';
 import {
   todayIST,
-  addDays,
   formatClockIST,
   formatLongDateIST,
 } from '../../utils/istDates';
@@ -72,14 +71,6 @@ interface EntryItem {
   services: Array<{ service_id: string; service_name: string; price: number }>;
 }
 
-/**
- * How far back the date strip reaches.
- *
- * Six weeks covers the longest billing period a missed order could still
- * belong to, and stops the strip becoming an endless scroll.
- */
-const BACKDATE_DAYS = 42;
-
 /** Half-hourly through the working day, as `HH:MM`. */
 const TIME_OPTIONS: string[] = Array.from({ length: 33 }, (_, i) => {
   const minutes = 6 * 60 + i * 30; // 06:00 to 22:00
@@ -96,13 +87,8 @@ export default function SuperAdminDirectEntryScreen() {
   const [orderType, setOrderType] = useState<'standard' | 'quick'>('standard');
   const [laundryType, setLaundryType] = useState<LaundryTypeValue>('hotel');
   const [orderDate, setOrderDate] = useState<string>(todayIST());
+  const [picking, setPicking] = useState(false);
   const [orderTime, setOrderTime] = useState<string>('12:00');
-
-  /* Today first, then backwards: the most recent day is the likeliest. */
-  const pastDates = useMemo(
-    () => Array.from({ length: BACKDATE_DAYS }, (_, offset) => addDays(todayIST(), -offset)),
-    []
-  );
 
   const [items, setItems] = useState<EntryItem[]>([]);
   const [loadingItems, setLoadingItems] = useState(false);
@@ -358,14 +344,21 @@ export default function SuperAdminDirectEntryScreen() {
 
             BACKWARDS FROM TODAY, not forwards. `dateRange` walks forward for
             scheduling a pickup; this is recording something already done, so
-            the strip offers today and the days before it. */}
+            the calendar offers today and the days before it. */}
         <Text style={styles.label}>Order Date</Text>
-        <DateStrip
-          dates={pastDates}
-          selected={orderDate}
-          onSelect={setOrderDate}
-          label="Order date"
-        />
+
+        {/* The field-plus-calendar the Add Backdated Walking Order sheet
+            uses, so the two backdated-entry flows pick a date the same way. */}
+        <TouchableOpacity
+          style={[styles.select, { gap: 8, justifyContent: 'flex-start' }]}
+          onPress={() => setPicking(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`Order date: ${formatLongDateIST(orderDate)}`}
+          accessibilityHint="Opens a calendar to choose the date this laundry was taken."
+        >
+          <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.selectText}>{formatLongDateIST(orderDate)}</Text>
+        </TouchableOpacity>
 
         {/* The same strip idiom for the time, so the two read as one control.
             Half-hourly through the working day: a counter handover is not
@@ -511,6 +504,20 @@ export default function SuperAdminDirectEntryScreen() {
           )}
         </TouchableOpacity>
       </View>
+
+      {/* The calendar the rest of the app already uses. `maxDate` keeps the
+          entry in the past, matching the future-date guard in handleSubmit. */}
+      <SorterCalendar
+        visible={picking}
+        value={orderDate}
+        maxDate={todayIST()}
+        title="Order date"
+        onSelect={(key) => {
+          setOrderDate(key);
+          setPicking(false);
+        }}
+        onClose={() => setPicking(false)}
+      />
     </SafeAreaView>
   );
 }

@@ -290,6 +290,16 @@ export interface BusinessOrderDetail extends BusinessOrderSummary {
   business_name: string;
   contact_person_name: string | null;
   /**
+   * The code to read out to the rider, set ONLY while one is at the door.
+   *
+   * It also arrives as a push notification; this is the copy that works when
+   * notifications are off, which is otherwise a dead end -- there is no SMS
+   * for it and no other screen shows it. Null at every other moment, so the
+   * card below it renders only when there is genuinely something to hand
+   * over.
+   */
+  handover_code: string | null;
+  /**
    * GUEST LAUNDRY ONLY: whether this order is for a room or for hotel staff.
    *
    * NULL on every Hotel Laundry order and on every order placed before the

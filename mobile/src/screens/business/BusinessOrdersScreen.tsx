@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   TouchableOpacity,
+  ScrollView,
   NativeSyntheticEvent,
   NativeScrollEvent,
 } from 'react-native';
@@ -18,6 +19,7 @@ import BusinessHeader from '../../components/business/BusinessHeader';
 import businessOrderApi, { BusinessOrderSummary } from '../../services/businessOrderApi';
 import businessDoorApi from '../../services/businessDoorApi';
 import { extractErrorMessage } from '../../services/api';
+import { monthKeyOf, monthLabelOf, monthsPresent } from '../../utils/months';
 
 /**
  * The three views of the order list.
@@ -84,6 +86,14 @@ export default function BusinessOrdersScreen({ navigation }: any) {
 
   const [orders, setOrders] = useState<BusinessOrderSummary[]>([]);
   const [filter, setFilter] = useState<OrderFilter>('all');
+  /**
+   * `YYYY-MM`, or null for every month.
+   *
+   * ALL MONTHS IS THE DEFAULT. Landing on a month would change what this
+   * screen has always shown on open; starting at All leaves the existing
+   * behaviour untouched and makes narrowing a deliberate tap.
+   */
+  const [month, setMonth] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -131,15 +141,83 @@ export default function BusinessOrdersScreen({ navigation }: any) {
   );
 
   const activeFilter = ORDER_FILTERS.find((option) => option.key === filter) || ORDER_FILTERS[0];
-  const visibleOrders = activeFilter.statuses.length
-    ? orders.filter((order) => activeFilter.statuses.includes(order.status))
-    : orders;
 
-  /** Counts sit on the chips, so an empty view is never a surprise. */
+  /**
+   * The months this business actually has orders in, newest first.
+   *
+   * Taken from the unfiltered list, so choosing In Progress never removes a
+   * month chip out from under the selection.
+   */
+  const monthsAvailable = monthsPresent(orders, (order) => order.created_at);
+
+  /**
+   * Status and month narrow the same list independently, so the two combine:
+   * Delivered + Sep 2026 is September's delivered orders.
+   */
+  const inMonth = month ? orders.filter((o) => monthKeyOf(o.created_at) === month) : orders;
+  const visibleOrders = activeFilter.statuses.length
+    ? inMonth.filter((order) => activeFilter.statuses.includes(order.status))
+    : inMonth;
+
+  /**
+   * Counts sit on the chips, so an empty view is never a surprise.
+   *
+   * Counted within the chosen month, not across every order: a chip reading
+   * 47 above a list of 3 would contradict what is on screen.
+   */
   const countFor = (option: (typeof ORDER_FILTERS)[number]) =>
     option.statuses.length
-      ? orders.filter((order) => option.statuses.includes(order.status)).length
-      : orders.length;
+      ? inMonth.filter((order) => option.statuses.includes(order.status)).length
+      : inMonth.length;
+
+  /**
+   * The month strip, above the status chips.
+   *
+   * Hidden when there is one month or fewer: a strip offering a single choice
+   * is furniture, not a control. Tapping the selected month clears it, the
+   * same rule the status chips below already follow by way of All Orders.
+   */
+  const monthRow =
+    monthsAvailable.length > 1 ? (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.monthRowContent}
+        style={styles.monthRow}
+      >
+        <TouchableOpacity
+          style={[styles.monthChip, month === null && styles.filterChipActive]}
+          onPress={() => setMonth(null)}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityState={{ selected: month === null }}
+          accessibilityLabel="All months: show orders from every month"
+        >
+          <Text style={[styles.filterText, month === null && styles.filterTextActive]}>
+            All Months
+          </Text>
+        </TouchableOpacity>
+
+        {monthsAvailable.map((key) => {
+          const isActive = month === key;
+          return (
+            <TouchableOpacity
+              key={key}
+              style={[styles.monthChip, isActive && styles.filterChipActive]}
+              onPress={() => setMonth(isActive ? null : key)}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isActive }}
+              accessibilityLabel={`${monthLabelOf(key)}: show only this month's orders`}
+            >
+              <Text style={[styles.filterText, isActive && styles.filterTextActive]}>
+                {monthLabelOf(key)}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+    ) : null;
 
   const filterRow = (
     <View style={styles.filterRow}>
@@ -294,6 +372,7 @@ export default function BusinessOrdersScreen({ navigation }: any) {
         </View>
       ) : (
         <>
+          {monthRow}
           {filterRow}
 
           <FlatList
@@ -307,8 +386,11 @@ export default function BusinessOrdersScreen({ navigation }: any) {
             ListEmptyComponent={
               <View style={styles.emptyBlock}>
                 <Ionicons name="file-tray-outline" size={44} color={COLORS.TextSecondary} />
+                {/* Name the month too, so the empty list explains itself
+                    rather than blaming the status filter alone. */}
                 <Text style={styles.emptyText}>
-                  No {activeFilter.label.toLowerCase()} to show.
+                  No {activeFilter.label.toLowerCase()} to show
+                  {month ? ` in ${monthLabelOf(month)}` : ''}.
                 </Text>
               </View>
             }
@@ -409,6 +491,23 @@ const styles = StyleSheet.create({
   emptyBlock: { alignItems: 'center', gap: SPACING.sm, paddingVertical: SPACING.xxl },
 
   // ---- Filters ----
+  /* The month strip scrolls, so it sets its padding on the content rather
+     than the ScrollView, or the last chip would clip at the right edge. */
+  monthRow: { flexGrow: 0, paddingTop: SPACING.sm },
+  monthRowContent: { flexDirection: 'row', gap: SPACING.xs, paddingHorizontal: SPACING.md },
+  /* filterChip without `flex: 1`: these size to their label instead of
+     splitting the row, because there can be any number of months. */
+  monthChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 40,
+    paddingHorizontal: SPACING.md,
+    borderRadius: BORDER_RADIUS.full,
+    borderWidth: 1.5,
+    borderColor: COLORS.Border,
+    backgroundColor: COLORS.Surface,
+  },
   filterRow: {
     flexDirection: 'row',
     gap: SPACING.xs,

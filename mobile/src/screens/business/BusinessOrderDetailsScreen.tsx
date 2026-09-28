@@ -228,6 +228,30 @@ export default function BusinessOrderDetailsScreen({ navigation, route }: any) {
       <ScrollView contentContainerStyle={styles.scroll}>
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
+        {/*
+          * THE HANDOVER CODE, AT THE TOP, WHILE A RIDER IS AT THE DOOR.
+          *
+          * The same code the arrival notification carries. It is repeated
+          * here because the notification was the ONLY way to get it: with
+          * notifications switched off, or after an app reinstall rotated the
+          * push token, the business had no way to learn the number the rider
+          * was asking for and the handover could not be completed at all.
+          *
+          * FIRST ON THE SCREEN, and only while it applies. The server sets
+          * it solely when a rider job on this order is ARRIVED, so this card
+          * appears exactly when somebody is standing at the door waiting to
+          * be told, and disappears once they have been.
+          */}
+        {order?.handover_code ? (
+          <View style={styles.handoverCard}>
+            <Text style={styles.handoverLabel}>YOUR RIDER IS HERE</Text>
+            <Text style={styles.handoverCode}>{order.handover_code}</Text>
+            <Text style={styles.handoverHint}>
+              Read this code out to the rider to confirm the handover.
+            </Text>
+          </View>
+        ) : null}
+
         {/* Brand mark, then the items. NO BUSINESS INFORMATION: the business
             is reading its own order and does not need its own name, address
             and contact number repeated back to it. What is left is the order.
@@ -443,6 +467,36 @@ const styles = StyleSheet.create({
     padding: SPACING.md,
     marginBottom: SPACING.md,
     ...SHADOWS.light,
+  },
+  /* The handover card. Deliberately the loudest thing on the screen: it is
+     only ever shown while somebody is waiting at the door for it. */
+  handoverCard: {
+    backgroundColor: COLORS.Primary,
+    borderRadius: BORDER_RADIUS.lg,
+    padding: SPACING.md,
+    marginBottom: SPACING.md,
+    alignItems: 'center',
+    ...SHADOWS.light,
+  },
+  handoverLabel: {
+    color: COLORS.Surface,
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 1,
+    opacity: 0.9,
+  },
+  handoverCode: {
+    color: COLORS.Surface,
+    fontSize: 40,
+    fontWeight: '800',
+    letterSpacing: 8,
+    marginVertical: SPACING.xs,
+  },
+  handoverHint: {
+    color: COLORS.Surface,
+    fontSize: 12,
+    opacity: 0.9,
+    textAlign: 'center',
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   cardTitle: {

@@ -607,6 +607,14 @@ export interface BusinessOrderDetail extends BusinessOrderSummary {
   business_name: string;
   contact_person_name: string | null;
   /**
+   * The code to read out to the rider, while one is at the door.
+   *
+   * NULL at every other moment -- before a rider arrives there is nothing to
+   * confirm, and afterwards the code is spent. See the subquery that fills
+   * it for why it is exposed here and why that does not weaken it.
+   */
+  handover_code: string | null;
+  /**
    * Guest Laundry only: whether this order is for a room or for staff.
    *
    * NULL on every Hotel Laundry order and on every order placed before the
@@ -734,6 +742,37 @@ async function fetchOrderDetail(
             s.name AS service_name, o.status, o.created_at,
             ${BUSINESS_DISPLAY_NAME_SQL} AS business_name,
             bu.name AS contact_person_name,
+            /*
+             * THE HANDOVER CODE, WHILE A RIDER IS ACTUALLY AT THE DOOR.
+             *
+             * WHY IT IS HERE AT ALL. The code reaches the business in ONE
+             * way -- the push notification sent when the rider marks
+             * ARRIVED. No API returned it, no screen showed it, and there is
+             * no SMS for it (sms.service sends login OTPs only). So a
+             * business with notifications switched off, or whose FCM token
+             * had rotated on an app reinstall, could not obtain the code at
+             * all and the handover simply could not be completed. This is
+             * the fallback: the push stays the convenience, the app becomes
+             * the channel that always works.
+             *
+             * THE SECURITY PROPERTY IS UNCHANGED. The point of the code is
+             * that only the ORDER PARTY knows it, so quoting it proves the
+             * rider is standing there. This row is already scoped to the
+             * caller's own order by the predicate above, and the rider's own
+             * endpoint still returns handover_code_required and never the
+             * digits -- so it is still the party who knows it and still not
+             * the rider.
+             *
+             * ONLY WHILE STATUS IS 'ARRIVED'. Before the rider arrives there
+             * is nothing to confirm, and afterwards the code is spent; a
+             * code readable at any other time would be a standing secret
+             * rather than a proof of presence. Each leg has its own, so the
+             * subquery takes the job that is arrived right now.
+             */
+            (SELECT rj.handover_code
+               FROM rider_jobs rj
+              WHERE rj.order_id = o.id AND rj.status = 'ARRIVED'
+              ORDER BY rj.id DESC LIMIT 1) AS handover_code,
             /*
              * THE NUMBER THIS ORDER WAS PLACED ON. Read straight, with no
              * fallback.

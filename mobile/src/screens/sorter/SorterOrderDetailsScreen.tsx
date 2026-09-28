@@ -29,6 +29,7 @@ import sorterApi, {
 } from '../../services/sorterApi';
 import MarkDefectiveModal, { DefectiveSplit } from './MarkDefectiveModal';
 import PendingItemsModal from './PendingItemsModal';
+import DispatchRemainingItemsModal from './DispatchRemainingItemsModal';
 import { API_BASE_URL } from '../../constants/api';
 import { extractErrorMessage } from '../../services/api';
 import { BusinessOrderDetail } from '../../services/businessOrderApi';
@@ -293,6 +294,9 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
   const [itemBusyId, setItemBusyId] = useState<string | null>(null);
   /** Open while the Sorter answers the pending-items question. */
   const [pendingPrompt, setPendingPrompt] = useState(false);
+  /* The release-half of the pending workflow; see `releaseItems`. */
+  const [dispatchRemainingOpen, setDispatchRemainingOpen] = useState(false);
+  const [isReleasingItems, setIsReleasingItems] = useState(false);
   /** True while the Socked Details document is being produced. */
   const [isBuildingSockedPdf, setIsBuildingSockedPdf] = useState(false);
   /**
@@ -901,6 +905,46 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
       return;
     }
 
+    /*
+     * THE BATCH-PROCESSING QUESTION, asked at the moment the order is taken
+     * in -- the only point at which the Sorter knows whether it is going
+     * into a drum with others or being handled on its own.
+     *
+     * BOTH ANSWERS ACCEPT THE ORDER. The choice is only where the Sorter
+     * goes next, because accepting is ALREADY what makes an order batchable:
+     * `sorterBatch.service` selects on `status = 'RECEIVED_AT_FACILITY' AND
+     * accepted_at IS NOT NULL`, so an accepted order sits in the eligible
+     * pool until it is actually batched. There is no second status to write
+     * and none is invented here -- answering Yes simply carries the Sorter
+     * to the existing Batch Processing screen, where the order is waiting.
+     *
+     * That is also why it survives a refresh: what persists is the accepted
+     * status the server already wrote, not a screen-local flag.
+     */
+    if (action.target === 'accepted') {
+      Alert.alert(
+        'Batch processing',
+        `Order #${order.order_number}\n\nDo you want to perform batch processing for this order?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'YES, BATCH PROCESSING',
+            // Navigated only after the server confirms the acceptance, so a
+            // failed request leaves the Sorter here with the error rather
+            // than on a screen the order never reached.
+            onPress: () =>
+              advance('accepted', () => navigation.navigate('SorterBatchProcessingScreen')),
+          },
+          {
+            // The existing path, unchanged: accept and stay on the order.
+            text: 'NO, CONTINUE',
+            onPress: () => advance('accepted'),
+          },
+        ]
+      );
+      return;
+    }
+
     Alert.alert(
       action.label === 'ACCEPT ORDER' ? 'Accept order' : 'Confirm',
       `Order #${order.order_number}\n\nSet this order to "${action.target}"?`,
@@ -911,7 +955,81 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
     );
   };
 
-  const advance = async (target: 'accepted' | 'ready' | 'out_for_delivery') => {
+  /**
+   * RELEASES THE TICKED LINES, one call each, to the endpoint that already
+   * exists for exactly this: `pendingQuantity: 0` puts a line back into the
+   * pool that goes out with the next dispatch.
+   *
+   * NO NEW API AND NO BULK ENDPOINT. `setItemPendingQuantity` already locks
+   * the order and the line, refuses a line that is not part of the order,
+   * refuses an order that has moved past dispatch, and re-derives the
+   * order's own status afterwards -- so the server-side validation asked for
+   * here is the validation that is already there. Adding a second endpoint
+   * would have been a duplicate of it.
+   *
+   * It is also IDEMPOTENT: the endpoint REPLACES the held quantity rather
+   * than accumulating, so releasing an already-released line is a no-op
+   * rather than a double dispatch. That, plus the busy guard, is the
+   * double-tap protection.
+   *
+   * SEQUENTIAL, NOT PARALLEL. Both calls lock the same order row; firing
+   * them together would have them queue on the lock anyway, and in a worse
+   * order. If one fails the rest are abandoned and the screen reloads, so
+   * what is shown is what the server actually did -- never a half-applied
+   * list held only in this component.
+   */
+  const releaseItems = async (orderItemIds: string[]) => {
+    if (busyRef.current || orderItemIds.length === 0) return;
+    busyRef.current = true;
+    setIsReleasingItems(true);
+    setError('');
+
+    let released = 0;
+    try {
+      for (const itemId of orderItemIds) {
+        await sorterApi.setItemPendingQuantity(String(orderId), itemId, 0);
+        released += 1;
+      }
+      setDispatchRemainingOpen(false);
+      Alert.alert(
+        'Items released',
+        `${released} item${released === 1 ? '' : 's'} will go out with the next dispatch.`
+      );
+    } catch (err: any) {
+      setError(
+        extractErrorMessage(
+          err,
+          released > 0
+            ? `${released} item(s) were released before this failed. Please check the list and retry.`
+            : 'Could not release the selected items. Please try again.'
+        )
+      );
+    } finally {
+      // Reloaded either way: after a partial failure the screen must show
+      // what the server holds, not what was ticked.
+      await load();
+      setIsReleasingItems(false);
+      busyRef.current = false;
+    }
+  };
+
+  /**
+   * `onSuccess` runs only after the server has confirmed the transition.
+   *
+   * It exists for the batch-processing answer, which navigates away: doing
+   * that optimistically would leave the Sorter on the Batch screen believing
+   * an order had been accepted that the server had in fact refused. A failed
+   * request falls through to the catch and the Sorter stays put with the
+   * error, exactly as before.
+   *
+   * `busyRef` is the double-tap guard and is unchanged -- a second press
+   * while a request is in flight returns immediately, so neither answer can
+   * send the transition twice.
+   */
+  const advance = async (
+    target: 'accepted' | 'ready' | 'out_for_delivery',
+    onSuccess?: () => void
+  ) => {
     if (busyRef.current) return;
     busyRef.current = true;
     try {
@@ -920,6 +1038,7 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
       const response = await sorterApi.updateStatus(String(orderId), target);
       Alert.alert('Status updated', `Order #${response.data.order_number} is now ${target}.`);
       await load();
+      onSuccess?.();
     } catch (err: any) {
       setError(extractErrorMessage(err, 'Failed to update status'));
     } finally {
@@ -1442,12 +1561,36 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
               the top of MarkDefectiveModal. Pieces and weight are the shop
               floor's units. */}
           {order.has_pending_items ? (
-            <View style={styles.totalRow}>
-              <Text style={styles.totalLabel}>Pieces</Text>
-              <Text style={styles.totalValue}>
-                {order.delivery_quantity} out for delivery · {order.pending_quantity} pending
-              </Text>
-            </View>
+            <>
+              <View style={styles.totalRow}>
+                <Text style={styles.totalLabel}>Pieces</Text>
+                <Text style={styles.totalValue}>
+                  {order.delivery_quantity} out for delivery · {order.pending_quantity} pending
+                </Text>
+              </View>
+
+              {/*
+                * RELEASING WHAT WAS HELD.
+                *
+                * The line above has always said how much is pending; there
+                * was no way to act on it, so a Sorter who finished two of the
+                * four held lines had to re-open the whole pending flow and
+                * retype every quantity. This opens a list of just the held
+                * lines, to tick off the ones now finished.
+                *
+                * Shown only when something is actually held, so an order with
+                * nothing pending is exactly the screen it was before.
+                */}
+              <TouchableOpacity
+                style={styles.dispatchRemainingBtn}
+                onPress={() => setDispatchRemainingOpen(true)}
+                disabled={isReleasingItems}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="checkmark-done-outline" size={18} color={COLORS.Surface} />
+                <Text style={styles.dispatchRemainingText}>DISPATCH REMAINING ITEMS</Text>
+              </TouchableOpacity>
+            </>
           ) : null}
         </View>
         ) : null}
@@ -1881,6 +2024,17 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
         onCancel={() => setPendingPrompt(false)}
         onSave={finishWithPending}
       />
+
+      {/* The release half. Mounted beside the hold half, never instead of
+          it: the two are opposite ends of the same workflow. */}
+      <DispatchRemainingItemsModal
+        visible={dispatchRemainingOpen}
+        orderNumber={order.order_number}
+        items={order.items}
+        busy={isReleasingItems}
+        onDispatch={releaseItems}
+        onClose={() => setDispatchRemainingOpen(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -1893,6 +2047,8 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
  */
 function toPdfShape(order: SorterOrderDetail): BusinessOrderDetail {
   return {
+    // Not on the document, and the Sorter is not the party that holds it.
+    handover_code: null,
     id: order.id,
     order_number: order.order_number,
     laundry_type: order.laundry_type,
@@ -2183,6 +2339,23 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.sizes.base,
     fontWeight: 'bold',
     color: COLORS.Primary,
+  },
+  /* Sits under the pending count it acts on, in the screen's primary. */
+  dispatchRemainingBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.xs,
+    minHeight: 46,
+    marginTop: SPACING.sm,
+    borderRadius: BORDER_RADIUS.sm,
+    backgroundColor: COLORS.Primary,
+  },
+  dispatchRemainingText: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    color: COLORS.Surface,
+    fontWeight: '800',
+    letterSpacing: 0.5,
   },
 
   primaryButton: {

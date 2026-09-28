@@ -221,6 +221,8 @@ function toOrderItem(item: DemoOrderItem, orderStatus: string): BusinessOrderIte
 function toOrderDetail(order: DemoOrder, profile: BusinessProfile): BusinessOrderDetail {
   return {
     ...toOrderSummary(order),
+    // Demo mode has no riders, so there is never a handover to confirm.
+    handover_code: null,
     business_name: profile.business_name,
     contact_person_name: profile.contact_person_name,
     placed_by_mobile: profile.mobile_number,

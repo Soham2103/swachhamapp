@@ -27,6 +27,7 @@ import WalkingOrderModal from './WalkingOrderModal';
 import SorterCalendar from '../../components/sorter/SorterCalendar';
 import { formatLongDate, toDateKey } from '../../utils/sorterDates';
 import { businessDocumentFileName } from '../../utils/pdfFileName';
+import { monthKeyOf, monthLabelOf, monthsPresent } from '../../utils/months';
 /*
  * THE EXISTING Order Confirmation PDF generator, imported as-is.
  *
@@ -264,6 +265,86 @@ const COMBINE_TYPE_TABS: Array<{ value: 'hotel' | 'guest'; label: string; icon: 
   { value: 'guest', label: 'Guest', icon: 'person' },
 ];
 
+/* ===================================================================
+ * MONTH FILTER — Order Details and Invoice only
+ *
+ * The two lists grow without bound: a business a year old has hundreds of
+ * orders and a dozen invoices on one scroll. These let the Super Admin pick
+ * a month and see only that month's rows.
+ *
+ * THE MONTHS COME FROM THE DATA, not from a calendar. Offering every month
+ * of the year would mostly offer empty ones; listing only the months that
+ * actually contain something means every choice shows something, and a
+ * business with three months of history gets three chips.
+ *
+ * NOTHING IS REFETCHED. Both tabs already hold the full list and narrow it
+ * in a `useMemo`; the month is a second condition on that same narrowing,
+ * exactly as the Hotel/Guest filter is the first.
+ * =================================================================== */
+
+/* monthKeyOf / monthLabelOf / monthsPresent live in utils/months so this
+   screen and the business Orders screen group rows identically. */
+
+/**
+ * The horizontal month strip, shared by both tabs so they cannot drift.
+ *
+ * ALL IS THE DEFAULT AND THE FIRST CHIP. Landing on a month would change
+ * what these tabs have always shown on open; starting at All leaves the
+ * existing behaviour exactly as it was and makes narrowing a deliberate tap.
+ * Tapping the selected month clears it, so the full list is one tap away --
+ * the same rule the Hotel/Guest filter beside it already follows.
+ *
+ * Renders nothing at all when there is one month or fewer: a strip offering
+ * a single choice is furniture, not a control.
+ */
+function MonthStrip({
+  months,
+  selected,
+  onSelect,
+  noun,
+}: {
+  months: string[];
+  selected: string | null;
+  onSelect: (key: string | null) => void;
+  noun: string;
+}) {
+  if (months.length <= 1) return null;
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={{ gap: SPACING.xs, paddingVertical: 2 }}
+      style={{ marginTop: SPACING.sm }}
+    >
+      <TouchableOpacity
+        style={[sa.tab, selected === null && sa.tabActive, { paddingHorizontal: SPACING.sm }]}
+        onPress={() => onSelect(null)}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: selected === null }}
+        accessibilityLabel={`All months: show every ${noun}`}
+      >
+        <Text style={[sa.tabText, selected === null && sa.tabTextActive]}>All</Text>
+      </TouchableOpacity>
+
+      {months.map((key) => {
+        const on = selected === key;
+        return (
+          <TouchableOpacity
+            key={key}
+            style={[sa.tab, on && sa.tabActive, { paddingHorizontal: SPACING.sm }]}
+            onPress={() => onSelect(on ? null : key)}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: on }}
+            accessibilityLabel={`${monthLabelOf(key)}: show only this month's ${noun}s`}
+          >
+            <Text style={[sa.tabText, on && sa.tabTextActive]}>{monthLabelOf(key)}</Text>
+          </TouchableOpacity>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
 /** The four rows of a More Options sheet, in the order both tabs list them. */
 export const PDF_ACTIONS: Array<{ action: PdfFileAction; icon: string; label: string }> = [
   { action: 'open', icon: 'open-outline', label: 'Open PDF' },
@@ -480,6 +561,8 @@ function OrderDetailTab({ business }: { business: BusinessAccountSummary }) {
   const [walkingOpen, setWalkingOpen] = useState(false);
   /** Which laundry type the list is narrowed to, or null for all of them. */
   const [typeFilter, setTypeFilter] = useState<'hotel' | 'guest' | null>(null);
+  /* `YYYY-MM`, or null for every month. See MonthStrip. */
+  const [orderMonth, setOrderMonth] = useState<string | null>(null);
   /** The order whose PDF is being built, so only its own row shows a spinner. */
   const [pdfFor, setPdfFor] = useState<string | null>(null);
   /** The order whose "More Options" menu is open, or null when it is closed. */
@@ -507,10 +590,15 @@ function OrderDetailTab({ business }: { business: BusinessAccountSummary }) {
    * before; a type shows only that one. Nothing is refetched — the same
    * orders already loaded are simply narrowed.
    */
-  const shownOrders = useMemo(
-    () => (typeFilter ? orders.filter((o) => o.laundry_type === typeFilter) : orders),
-    [orders, typeFilter]
-  );
+  /* The months these orders actually fall in, newest first. */
+  const orderMonths = useMemo(() => monthsPresent(orders, (o) => o.created_at), [orders]);
+
+  const shownOrders = useMemo(() => {
+    // Hotel/Guest first, exactly as before; the month is a second narrowing
+    // on the same already-loaded list. Null on either shows everything.
+    const byType = typeFilter ? orders.filter((o) => o.laundry_type === typeFilter) : orders;
+    return orderMonth ? byType.filter((o) => monthKeyOf(o.created_at) === orderMonth) : byType;
+  }, [orders, typeFilter, orderMonth]);
 
   /**
    * The Order Confirmation PDF for one order.
@@ -625,6 +713,15 @@ function OrderDetailTab({ business }: { business: BusinessAccountSummary }) {
         <Text style={sa.addEntryText}>Add Backdated Walking Order</Text>
       </TouchableOpacity>
 
+      {/* Month first, then Hotel / Guest. The two narrow the same list
+          independently, so a month and a type combine. */}
+      <MonthStrip
+        months={orderMonths}
+        selected={orderMonth}
+        onSelect={setOrderMonth}
+        noun="order"
+      />
+
       {/* Hotel / Guest, narrowing the list below to one laundry type. The
           orders, their cards and their PDF are untouched — this only decides
           which of them are listed. Tapping the selected one clears it, so
@@ -659,8 +756,12 @@ function OrderDetailTab({ business }: { business: BusinessAccountSummary }) {
       {orders.length === 0 ? (
         <Text style={sa.empty}>This business has not placed any orders yet.</Text>
       ) : shownOrders.length === 0 ? (
+        /* Name whichever filters are actually on, so the message explains the
+           empty list instead of blaming a type the admin never picked. */
         <Text style={sa.empty}>
-          This business has no {typeFilter === 'guest' ? 'Guest' : 'Hotel'} orders.
+          This business has no
+          {typeFilter ? (typeFilter === 'guest' ? ' Guest' : ' Hotel') : ''} orders
+          {orderMonth ? ` in ${monthLabelOf(orderMonth)}` : ''}.
         </Text>
       ) : (
         shownOrders.map((o) => (
@@ -836,6 +937,8 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   /** Which invoice type the list is narrowed to, or null for all of them. */
   const [invoiceFilter, setInvoiceFilter] = useState<'hotel' | 'guest' | null>(null);
+  /* `YYYY-MM` of the invoice PERIOD, or null for every month. */
+  const [invoiceMonth, setInvoiceMonth] = useState<string | null>(null);
   /** The invoice whose More Options sheet is open, if any. */
   const [menuInvoice, setMenuInvoice] = useState<InvoiceHistoryEntry | null>(null);
   /** True while a More Options action is downloading/handing off the PDF. */
@@ -860,10 +963,24 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
    * The list the cards are drawn from. Null shows every invoice, exactly as
    * before; a type shows only that one. Nothing is refetched.
    */
-  const shownInvoices = useMemo(
-    () => (invoiceFilter ? invoices.filter((i) => i.laundry_type === invoiceFilter) : invoices),
-    [invoices, invoiceFilter]
+  /*
+   * An invoice's month is the month its PERIOD STARTS IN, not the day it
+   * happened to be generated: an August invoice raised on 2 September is
+   * August's, which is how anyone looking for it will think of it.
+   */
+  const invoiceMonths = useMemo(
+    () => monthsPresent(invoices, (i) => i.period_from),
+    [invoices]
   );
+
+  const shownInvoices = useMemo(() => {
+    const byType = invoiceFilter
+      ? invoices.filter((i) => i.laundry_type === invoiceFilter)
+      : invoices;
+    return invoiceMonth
+      ? byType.filter((i) => monthKeyOf(i.period_from) === invoiceMonth)
+      : byType;
+  }, [invoices, invoiceFilter, invoiceMonth]);
 
 
   /**
@@ -1014,6 +1131,16 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
         <Text style={sa.addEntryText}>Generate Invoice</Text>
       </TouchableOpacity>
 
+      {/* Month first, then Hotel / Guest. The two narrow the same list
+          independently, so a month and a type combine. An invoice's month is
+          the period it covers, not the day it was generated. */}
+      <MonthStrip
+        months={invoiceMonths}
+        selected={invoiceMonth}
+        onSelect={setInvoiceMonth}
+        noun="invoice"
+      />
+
       {/* Hotel / Guest, narrowing the list below to one invoice type. The
           invoices, their cards and their PDF are untouched — this only
           decides which of them are listed. Tapping the selected one clears
@@ -1047,8 +1174,12 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
           will appear here.
         </Text>
       ) : shownInvoices.length === 0 ? (
+        /* Name whichever filters are actually on, so the message explains the
+           empty list instead of blaming a type the admin never picked. */
         <Text style={[sa.empty, { marginTop: SPACING.md }]}>
-          {business.name} has no {invoiceFilter === 'guest' ? 'Guest' : 'Hotel'} invoices.
+          {business.name} has no
+          {invoiceFilter ? (invoiceFilter === 'guest' ? ' Guest' : ' Hotel') : ''} invoices
+          {invoiceMonth ? ` for ${monthLabelOf(invoiceMonth)}` : ''}.
         </Text>
       ) : (
         shownInvoices.map((inv) => {
