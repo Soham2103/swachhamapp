@@ -274,13 +274,30 @@ router.post('/manage/businesses/:id/password', async (req: Request, res: Respons
      * because "Password updated" is the fact the Super Admin acts on and a
      * failed notification must never read as a failed change.
      */
-    const message = result.email.sent
+    const base = result.email.sent
       ? result.whatsapp.sent
         ? 'Password updated. Credentials emailed and a WhatsApp notice sent.'
         : 'Password updated and emailed to the business. The WhatsApp notice could not be sent.'
       : result.whatsapp.sent
         ? 'Password updated, but the credentials email could not be sent. A WhatsApp notice was sent.'
         : 'Password updated, but neither the credentials email nor the WhatsApp notice could be sent.';
+
+    /*
+     * WHY IT DID NOT SEND, not just that it did not.
+     *
+     * The reason was already in the payload as `result.email.error` and was
+     * being dropped from the message, so a Super Admin was told to fix
+     * something without being told what. The mail service returns operator-
+     * safe text -- a provider's own wording such as "API key is invalid" or
+     * "The domain is not verified", or the list of settings that are
+     * missing -- and never the password, which only ever passes through
+     * `sendCredentialsEmail` and is not part of any error.
+     */
+    const message =
+      !result.email.sent && result.email.error
+        ? `${base} Reason: ${result.email.error}`
+        : base;
+
     sendSuccess(res, result, message);
   } catch (error) {
     next(error);
