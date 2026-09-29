@@ -300,6 +300,13 @@ export interface BusinessOrderDetail extends BusinessOrderSummary {
    */
   handover_code: string | null;
   /**
+   * The rider job's stage while a code is live.
+   *
+   * Null whenever `handover_code` is. The card wording depends on it: a
+   * rider who has accepted is not yet at the door.
+   */
+  handover_status: 'ASSIGNED' | 'EN_ROUTE' | 'ARRIVED' | null;
+  /**
    * GUEST LAUNDRY ONLY: whether this order is for a room or for hotel staff.
    *
    * NULL on every Hotel Laundry order and on every order placed before the

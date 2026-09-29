@@ -2049,6 +2049,8 @@ function toPdfShape(order: SorterOrderDetail): BusinessOrderDetail {
   return {
     // Not on the document, and the Sorter is not the party that holds it.
     handover_code: null,
+    // Null with the code: neither stub models a rider job.
+    handover_status: null,
     id: order.id,
     order_number: order.order_number,
     laundry_type: order.laundry_type,

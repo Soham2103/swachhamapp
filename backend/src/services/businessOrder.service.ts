@@ -641,6 +641,11 @@ export interface BusinessOrderDetail extends BusinessOrderSummary {
    */
   handover_code: string | null;
   /**
+   * The rider job's stage while a code is live: ASSIGNED, EN_ROUTE or
+   * ARRIVED. Null whenever handover_code is.
+   */
+  handover_status: 'ASSIGNED' | 'EN_ROUTE' | 'ARRIVED' | null;
+  /**
    * Guest Laundry only: whether this order is for a room or for staff.
    *
    * NULL on every Hotel Laundry order and on every order placed before the
@@ -790,16 +795,49 @@ async function fetchOrderDetail(
              * digits -- so it is still the party who knows it and still not
              * the rider.
              *
-             * ONLY WHILE STATUS IS 'ARRIVED'. Before the rider arrives there
-             * is nothing to confirm, and afterwards the code is spent; a
-             * code readable at any other time would be a standing secret
-             * rather than a proof of presence. Each leg has its own, so the
-             * subquery takes the job that is arrived right now.
+             * FROM ACCEPTANCE UNTIL THE HANDOVER, not only at the door.
+             *
+             * It was 'ARRIVED' alone, on the reasoning that a code readable
+             * earlier is a standing secret rather than a proof of presence.
+             * That left a real gap: the push also fires only at ARRIVED, so
+             * between a rider accepting and reaching the door the business
+             * had NO channel at all -- and if that one push was missed, the
+             * code could not be obtained until the rider was already
+             * waiting. A business cannot prepare for a handover it cannot
+             * look up.
+             *
+             * WHAT THE CODE ACTUALLY PROVES IS UNCHANGED. It is a shared
+             * secret between the order party and the job, and quoting it
+             * still shows the rider is with the party who holds it. Widening
+             * WHEN the party may read their own code does not make it
+             * readable by anyone else: this row is already scoped to the
+             * caller's own order by the predicate above, and the rider's
+             * endpoint still returns handover_code_required and never the
+             * digits.
+             *
+             * STOPS AT THE HANDOVER. The three statuses are the live ones
+             * after acceptance; completeJob validates the code and then
+             * moves the job to COLLECTED or COMPLETED, so a spent code is
+             * no longer returned. PENDING and OFFERED are excluded too --
+             * no rider is committed yet, so there is nothing to hand over.
+             * Each leg has its own code, so the subquery takes the live job.
              */
             (SELECT rj.handover_code
                FROM rider_jobs rj
-              WHERE rj.order_id = o.id AND rj.status = 'ARRIVED'
+              WHERE rj.order_id = o.id
+                AND rj.status IN ('ASSIGNED', 'EN_ROUTE', 'ARRIVED')
               ORDER BY rj.id DESC LIMIT 1) AS handover_code,
+            /*
+             * The stage that code belongs to, so the screen can say whether
+             * the rider is on the way or at the door. Same predicate and
+             * same ordering as above, so it can only describe the job whose
+             * code was returned.
+             */
+            (SELECT rj.status
+               FROM rider_jobs rj
+              WHERE rj.order_id = o.id
+                AND rj.status IN ('ASSIGNED', 'EN_ROUTE', 'ARRIVED')
+              ORDER BY rj.id DESC LIMIT 1) AS handover_status,
             /*
              * THE NUMBER THIS ORDER WAS PLACED ON. Read straight, with no
              * fallback.

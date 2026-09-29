@@ -223,6 +223,8 @@ function toOrderDetail(order: DemoOrder, profile: BusinessProfile): BusinessOrde
     ...toOrderSummary(order),
     // Demo mode has no riders, so there is never a handover to confirm.
     handover_code: null,
+    // Null with the code: neither stub models a rider job.
+    handover_status: null,
     business_name: profile.business_name,
     contact_person_name: profile.contact_person_name,
     placed_by_mobile: profile.mobile_number,

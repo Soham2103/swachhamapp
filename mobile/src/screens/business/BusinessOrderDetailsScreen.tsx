@@ -237,17 +237,30 @@ export default function BusinessOrderDetailsScreen({ navigation, route }: any) {
           * push token, the business had no way to learn the number the rider
           * was asking for and the handover could not be completed at all.
           *
-          * FIRST ON THE SCREEN, and only while it applies. The server sets
-          * it solely when a rider job on this order is ARRIVED, so this card
-          * appears exactly when somebody is standing at the door waiting to
-          * be told, and disappears once they have been.
+          * FIRST ON THE SCREEN, and only while it applies. The server
+          * returns it from the moment a rider ACCEPTS this order until the
+          * handover is done, so the code can be looked up in advance rather
+          * than only once somebody is already waiting at the door. It
+          * disappears once the handover completes.
+          *
+          * THE WORDING FOLLOWS THE STAGE. Saying "your rider is here" while
+          * they are still on the way would be wrong, and it is the line a
+          * reader acts on.
           */}
         {order?.handover_code ? (
           <View style={styles.handoverCard}>
-            <Text style={styles.handoverLabel}>YOUR RIDER IS HERE</Text>
+            <Text style={styles.handoverLabel}>
+              {order.handover_status === 'ARRIVED'
+                ? 'YOUR RIDER IS HERE'
+                : order.handover_status === 'EN_ROUTE'
+                  ? 'YOUR RIDER IS ON THE WAY'
+                  : 'HANDOVER CODE'}
+            </Text>
             <Text style={styles.handoverCode}>{order.handover_code}</Text>
             <Text style={styles.handoverHint}>
-              Read this code out to the rider to confirm the handover.
+              {order.handover_status === 'ARRIVED'
+                ? 'Read this code out to the rider to confirm the handover.'
+                : 'Read this out to the rider when they arrive, to confirm the handover.'}
             </Text>
           </View>
         ) : null}
