@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, ActivityIndicator,
-  RefreshControl, Alert,
+  RefreshControl, Alert, StyleSheet,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -122,6 +122,23 @@ function when(value?: string | null): string {
   });
 }
 
+/**
+ * How long a request counts as NEW.
+ *
+ * A day, because this queue is worked through daily: anything booked since
+ * the last pass is what a Manager has not seen yet. Older requests are still
+ * highlighted as awaiting acceptance -- they have just stopped being news.
+ */
+const NEW_FOR_HOURS = 24;
+
+/** Hours since `value`, or Infinity when it cannot be read as a date. */
+function hoursSince(value?: string | null): number {
+  if (!value) return Infinity;
+  const then = new Date(value).getTime();
+  if (Number.isNaN(then)) return Infinity;
+  return (Date.now() - then) / 3_600_000;
+}
+
 /** What a Manager has chosen on one card, before it is submitted. */
 interface DraftPickup {
   date: string | null;
@@ -137,6 +154,17 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
+  /**
+   * Orders this screen has already accepted, so Accept cannot fire twice.
+   *
+   * `load()` normally moves an accepted order to the Scheduled tab, which
+   * takes its Accept button away. That re-read is the real guard, but it is
+   * a round trip: if it is slow, fails, or races another Manager doing the
+   * same thing, the card can sit there pending with a live button. Holding
+   * the ids locally closes that window without touching the server's own
+   * rule, which still has the final say and answers 409.
+   */
+  const [accepted, setAccepted] = useState<Record<string, true>>({});
   const [error, setError] = useState('');
 
   /*
@@ -308,8 +336,14 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
     setError('');
     try {
       const pickup = { pickupDate: draft.date, pickupTime: draft.timeId };
-      if (mode === 'ACCEPT') await managerApi.acceptOrderRequest(row.id, pickup);
-      else await managerApi.reschedulePickup(row.id, pickup);
+      if (mode === 'ACCEPT') {
+        await managerApi.acceptOrderRequest(row.id, pickup);
+        // Marked before the re-read, so the button is dead for the whole
+        // round trip rather than only once the new list arrives.
+        setAccepted((prev) => ({ ...prev, [row.id]: true }));
+      } else {
+        await managerApi.reschedulePickup(row.id, pickup);
+      }
 
       // The draft has become a fact; keeping it would leave a stale selection
       // sitting on a card that now shows the real thing.
@@ -340,6 +374,10 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
   }, [drafts, submitting, load]);
 
   const confirmAccept = (row: PendingOrderRequest) => {
+    // The button is already disabled once accepted; this makes that true
+    // even if a queued tap arrives after the state changed.
+    if (accepted[row.id]) return;
+
     const draft = drafts[row.id];
     const times = draft?.date ? timesByDate[draft.date] ?? [] : [];
     const chosen = times.find((time) => time.id === draft?.timeId);
@@ -492,8 +530,36 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
               const busy = submitting === row.id;
               const open = !!editing[row.id];
 
+              /*
+               * STILL WAITING ON A MANAGER.
+               *
+               * The pending tabs are exactly the orders nobody has accepted,
+               * so the highlight marks every card on them -- and drops off
+               * the moment this Manager accepts one, before the list has
+               * even been re-read. The Scheduled tab is accepted work and is
+               * never highlighted.
+               */
+              const isAccepted = !!accepted[row.id];
+              const awaiting = !isScheduledTab && !isAccepted;
+              // Booked in the last day: worth telling apart from a request
+              // that has been sitting in the queue.
+              const isNew = awaiting && hoursSince(row.created_at) < NEW_FOR_HOURS;
+
               return (
-                <View key={row.id} style={sa.card}>
+                <View key={row.id} style={[sa.card, awaiting && local.cardAwaiting]}>
+                  {awaiting && (
+                    <View style={[local.badge, isNew && local.badgeNew]}>
+                      <Ionicons
+                        name={isNew ? 'sparkles' : 'time-outline'}
+                        size={12}
+                        color={COLORS.Surface}
+                      />
+                      <Text style={local.badgeText}>
+                        {isNew ? 'NEW' : 'AWAITING ACCEPTANCE'}
+                      </Text>
+                    </View>
+                  )}
+
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.sm }}>
                     <Text style={[sa.cardTitle, sa.flex]} numberOfLines={1}>
                       {row.customer_name}
@@ -610,9 +676,14 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
 
                       {/* Says WHY the button is not available yet, rather than
                           leaving a dimmed control with no explanation. */}
-                      {!ready && (
+                      {!ready && !isAccepted && (
                         <Text style={[sa.tdMuted, { marginTop: SPACING.xs }]}>
                           Choose a pickup date and time to accept this order.
+                        </Text>
+                      )}
+                      {isAccepted && (
+                        <Text style={[sa.tdMuted, { marginTop: SPACING.xs }]}>
+                          Already accepted. It moves to Scheduled on the next refresh.
                         </Text>
                       )}
 
@@ -620,18 +691,26 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
                         style={[
                           sa.button,
                           { marginTop: SPACING.sm },
-                          (!ready || busy) && sa.buttonDisabled,
+                          (!ready || busy || isAccepted) && sa.buttonDisabled,
                         ]}
                         onPress={() => confirmAccept(row)}
-                        disabled={!ready || submitting !== null}
+                        disabled={!ready || submitting !== null || isAccepted}
                         accessibilityRole="button"
-                        accessibilityLabel={`Accept order ${row.order_number}`}
-                        accessibilityState={{ disabled: !ready || submitting !== null }}
+                        accessibilityLabel={
+                          isAccepted
+                            ? `Order ${row.order_number} has already been accepted`
+                            : `Accept order ${row.order_number}`
+                        }
+                        accessibilityState={{
+                          disabled: !ready || submitting !== null || isAccepted,
+                        }}
                       >
                         {busy ? (
                           <ActivityIndicator color={COLORS.Surface} />
                         ) : (
-                          <Text style={sa.buttonText}>Accept</Text>
+                          <Text style={sa.buttonText}>
+                            {isAccepted ? 'Accepted' : 'Accept'}
+                          </Text>
                         )}
                       </TouchableOpacity>
                     </>
@@ -663,3 +742,38 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
     </SafeAreaView>
   );
 }
+
+/*
+ * Local to this screen. `sa` is shared with the Super Admin screens, so the
+ * highlight is defined here rather than added there.
+ */
+const local = StyleSheet.create({
+  /* A left edge and a tint, not a full-strength fill: the card still has to
+     be read, and the picker inside it keeps its own contrast. */
+  cardAwaiting: {
+    borderLeftWidth: 4,
+    borderLeftColor: COLORS.Primary,
+    backgroundColor: COLORS.Background,
+  },
+  badge: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: SPACING.xs,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: COLORS.TextSecondary,
+    marginBottom: SPACING.xs,
+  },
+  /* Only the genuinely new ones take the primary colour, so a queue of old
+     requests does not drown out today's. */
+  badgeNew: { backgroundColor: COLORS.Primary },
+  badgeText: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    color: COLORS.Surface,
+  },
+});

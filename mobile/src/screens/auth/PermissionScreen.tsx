@@ -121,15 +121,23 @@ export default function PermissionScreen() {
 
 
   // =====================================================
-  // NOTIFICATIONS - OPTIONAL
+  // NOTIFICATIONS - REQUIRED
   // =====================================================
 
-  const requestNotifications =
-    async () => {
+  /*
+   * Three outcomes, not two.
+   *
+   * 'unavailable' is NOT a refusal. The module is null in Expo Go on Android,
+   * where it cannot be imported at all, so there is no prompt to show and no
+   * decision for the user to make. Collapsing that into 'denied' would lock
+   * every Expo Go session out of the app over a permission it is impossible
+   * to grant there. A real build always resolves to granted or denied.
+   */
+  type NotificationOutcome = 'granted' | 'denied' | 'unavailable';
 
-      // Null in Expo Go on Android, where the module cannot be imported at
-      // all. Notifications are optional and both callers discard this result,
-      // so reporting "not granted" is the honest answer and blocks nothing.
+  const requestNotifications =
+    async (): Promise<NotificationOutcome> => {
+
       const Notifications = getNotifications();
 
       if (!Notifications) {
@@ -139,7 +147,7 @@ export default function PermissionScreen() {
           notifications: false,
         }));
 
-        return false;
+        return 'unavailable';
       }
 
       try {
@@ -155,7 +163,7 @@ export default function PermissionScreen() {
           notifications: granted,
         }));
 
-        return granted;
+        return granted ? 'granted' : 'denied';
 
       } catch (error) {
 
@@ -164,7 +172,9 @@ export default function PermissionScreen() {
           error
         );
 
-        return false;
+        // A throw is the request failing, not the user saying no. Treated as
+        // denied so the gate below stops rather than waving it through.
+        return 'denied';
       }
     };
 
@@ -414,15 +424,58 @@ export default function PermissionScreen() {
 
         /*
          * =================================================
-         * BOTH REQUIRED PERMISSIONS GRANTED
+         * NOTIFICATIONS — REQUIRED
          * =================================================
          *
-         * Optional permissions can now be requested.
+         * The app tells a customer their laundry has been
+         * collected and a business their handover code
+         * through a push. Without this permission those
+         * never arrive, so it is asked for on the same
+         * terms as Location and Camera.
          *
-         * They DO NOT block the user.
+         * 'unavailable' passes through: see the note on
+         * requestNotifications. Only an actual refusal
+         * stops here.
          */
 
-        await requestNotifications();
+        const notificationOutcome =
+          await requestNotifications();
+
+
+        if (notificationOutcome === 'denied') {
+
+          Alert.alert(
+            'Notification Permission Required',
+            'Notifications are required to continue. '
+              + 'They are how we tell you about pickups, '
+              + 'deliveries and order updates. '
+              + 'Please allow Notifications.',
+            [
+              {
+                text: 'Cancel',
+                style: 'cancel',
+              },
+              {
+                text: 'Open Settings',
+                onPress: () => {
+                  Linking.openSettings();
+                },
+              },
+            ]
+          );
+
+          return;
+        }
+
+
+        /*
+         * =================================================
+         * EVERY REQUIRED PERMISSION GRANTED
+         * =================================================
+         *
+         * Photos remains optional and DOES NOT block.
+         */
+
         await requestPhotos();
 
 
@@ -501,7 +554,37 @@ export default function PermissionScreen() {
 
       if (type === 'notifications') {
 
-        await requestNotifications();
+        const outcome =
+          await requestNotifications();
+
+
+        /*
+         * Same treatment Camera gets, now that both are
+         * required. 'unavailable' says nothing: there is
+         * no prompt to re-open and nothing the user can
+         * do about it in Settings.
+         */
+
+        if (outcome === 'denied') {
+
+          Alert.alert(
+            'Notifications Required',
+            'Notification permission is required to continue. '
+              + 'Please enable Notifications in your phone settings.',
+            [
+              {
+                text: 'Cancel',
+                style: 'cancel',
+              },
+              {
+                text: 'Open Settings',
+                onPress: () => {
+                  Linking.openSettings();
+                },
+              },
+            ]
+          );
+        }
 
         return;
       }
@@ -631,11 +714,11 @@ export default function PermissionScreen() {
           <PermissionCard
             icon="notifications-outline"
             title="Notifications"
-            description="Get updates about your orders and deliveries."
+            description="Required. We use these to tell you about pickups, deliveries and order updates."
             granted={
               permissions.notifications
             }
-            required={false}
+            required={true}
             onPress={() =>
               handlePermissionPress(
                 'notifications'
@@ -872,9 +955,9 @@ export default function PermissionScreen() {
         ================================================= */}
 
         {/*
-          Continue is NOT gated on the camera permission.
-          handleContinue requests Camera itself and refuses to move on if it is
-          denied, so gating the button on the permission only made the screen a
+          Continue is NOT gated on the camera or notification permissions.
+          handleContinue requests each itself and refuses to move on if either
+          is denied, so gating the button on them only made the screen a
           dead end: the button that asks for Camera cannot be pressed until
           Camera is already granted, and a user who does not think to tap the
           Camera row can never leave this screen.
