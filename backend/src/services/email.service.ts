@@ -35,24 +35,42 @@ let cached: Transporter | null = null;
  * There was none, and that is what turned a mail problem into a broken
  * screen. Railway blocks outbound SMTP, so the TCP connect to port 465 never
  * completed and never refused either -- nodemailer waited, the HTTP handler
- * waited with it, and the app's own 15-second timeout fired first. The Super
- * Admin saw "network error" on a password that HAD been changed, because the
- * update commits before the mail is attempted.
+ * waited with it, and the app's own timeout fired first. The Super Admin saw
+ * "network error" on a password that HAD been changed, because the update
+ * commits before the mail is attempted.
  *
- * Ten seconds is inside that 15, so the request now always returns and says
- * whether the mail went out, whatever the mail server does.
+ * Ten seconds bounds every provider below, so the request always returns and
+ * says whether the mail went out, whatever the mail server does.
  */
 const SEND_TIMEOUT_MS = 10_000;
 
-/** True when Resend is configured; it is preferred over SMTP. */
+/*
+ * THREE PROVIDERS, TRIED IN THIS ORDER: Resend, then the HTTPS relay, then
+ * SMTP.
+ *
+ * The first two are ordinary HTTPS on port 443 and work on Railway, which
+ * blocks outbound SMTP. Resend leads because it is a real transactional mail
+ * provider with a verified domain behind it -- SPF and DKIM on
+ * swachham.co.in -- so its mail is far less likely to be filtered than a
+ * Gmail relay's. The relay stays as the fallback it was written to be, and
+ * SMTP stays for anywhere that allows it.
+ */
+
+/** True when Resend is configured; it is preferred over everything else. */
 export function isResendConfigured(): boolean {
   return Boolean(config.RESEND_API_KEY);
 }
 
-/** True when enough settings exist, via either provider, to attempt a send. */
+/** True when the HTTPS relay is set up; it takes precedence over SMTP. */
+function isRelayConfigured(): boolean {
+  return Boolean(config.EMAIL_RELAY_URL && config.EMAIL_RELAY_SECRET);
+}
+
+/** True when enough settings exist, via any provider, to attempt a send. */
 export function isEmailConfigured(): boolean {
   return (
     isResendConfigured() ||
+    isRelayConfigured() ||
     Boolean(config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASSWORD)
   );
 }
@@ -66,8 +84,12 @@ export function isEmailConfigured(): boolean {
  */
 export function missingEmailSettings(): string[] {
   if (isEmailConfigured()) return [];
-  // Nothing is configured: Resend first, since it is the one that works on
-  // a host with outbound SMTP blocked.
+  // A half-configured relay is a mistake worth naming on its own: the URL
+  // without the secret, or the reverse, is not a choice anyone made.
+  if (config.EMAIL_RELAY_URL && !config.EMAIL_RELAY_SECRET) return ['EMAIL_RELAY_SECRET'];
+  if (config.EMAIL_RELAY_SECRET && !config.EMAIL_RELAY_URL) return ['EMAIL_RELAY_URL'];
+  // Nothing at all is configured. Resend first, since it is the one that
+  // works on a host with outbound SMTP blocked.
   const missing: string[] = ['RESEND_API_KEY'];
   if (!config.SMTP_HOST) missing.push('or SMTP_HOST');
   if (!config.SMTP_USER) missing.push('SMTP_USER');
@@ -158,13 +180,20 @@ function transport(): Transporter {
     maxConnections: 3,
     /*
      * ALL THREE, because they fail at different points and only the first
-     * was ever reached here. A blocked outbound port hangs the CONNECT, so
-     * connectionTimeout is the one that ends the bug; the other two stop the
-     * same wait happening a step later, at the greeting or mid-conversation.
+     * was ever reached here. Nodemailer's defaults wait up to two minutes on
+     * a blocked port (Railway drops outbound SMTP below the Pro plan), which
+     * outlives the app's request timeout and surfaces as "Network Error"
+     * even though the account change already succeeded.
+     *
+     * A blocked port hangs the CONNECT, so connectionTimeout is the one that
+     * ends the bug; the other two stop the same wait happening a step later,
+     * at the greeting or mid-conversation. The socket gets longer than the
+     * connect because a real server that has already answered is worth
+     * waiting a little longer for.
      */
     connectionTimeout: SEND_TIMEOUT_MS,
     greetingTimeout: SEND_TIMEOUT_MS,
-    socketTimeout: SEND_TIMEOUT_MS,
+    socketTimeout: SEND_TIMEOUT_MS + 5_000,
   });
   return cached;
 }
@@ -191,9 +220,11 @@ export async function send(mail: MailInput): Promise<SendResult> {
     return { sent: false, error };
   }
 
-  // Resend first when it is configured: it is an HTTPS call, which works on
-  // hosts that block outbound SMTP.
+  // Both of these are HTTPS on port 443, so they work where SMTP is blocked.
+  // Resend leads: a verified sending domain beats a Gmail relay for
+  // deliverability, and the relay remains the fallback it was written to be.
   if (isResendConfigured()) return sendViaResend(mail);
+  if (isRelayConfigured()) return sendViaRelay(mail);
 
   try {
     const info = await transport().sendMail({
@@ -210,6 +241,52 @@ export async function send(mail: MailInput): Promise<SendResult> {
   } catch (error: any) {
     const message = String(error?.message || 'Unknown mail error').slice(0, 400);
     logger.error(`[Email] failed to send "${mail.subject}" to ${mail.to}: ${message}`);
+    return { sent: false, error: message };
+  }
+}
+
+/**
+ * Sends through the Google Apps Script relay (see scripts/email-relay.gs).
+ *
+ * Plain HTTPS, so it works where outbound SMTP is blocked. The script sends
+ * from the Gmail account that deployed it. Same contract as `send`: never
+ * throws, and never logs the body.
+ */
+async function sendViaRelay(mail: MailInput): Promise<SendResult> {
+  try {
+    const response = await fetch(config.EMAIL_RELAY_URL, {
+      method: 'POST',
+      // text/plain keeps Apps Script from rejecting the request; the script
+      // parses the JSON itself.
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        secret: config.EMAIL_RELAY_SECRET,
+        to: mail.to,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+        name: config.COMPANY_LEGAL_NAME,
+      }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(20000),
+    });
+    const raw = await response.text();
+    let result: { ok?: boolean; error?: string } = {};
+    try {
+      result = JSON.parse(raw);
+    } catch {
+      result = { ok: false, error: `Relay returned HTTP ${response.status} (not JSON).` };
+    }
+    if (!response.ok || !result.ok) {
+      const message = String(result.error || `Relay returned HTTP ${response.status}`).slice(0, 400);
+      logger.error(`[Email] relay failed to send "${mail.subject}" to ${mail.to}: ${message}`);
+      return { sent: false, error: message };
+    }
+    logger.info(`[Email] sent "${mail.subject}" to ${mail.to} via relay`);
+    return { sent: true };
+  } catch (error: any) {
+    const message = String(error?.message || 'Unknown relay error').slice(0, 400);
+    logger.error(`[Email] relay failed to send "${mail.subject}" to ${mail.to}: ${message}`);
     return { sent: false, error: message };
   }
 }

@@ -1759,7 +1759,8 @@ const superAdminApi = {
   ): Promise<{ data: ApprovalOutcome; message: string }> => {
     const res = await apiClient.post<ApiResponse<ApprovalOutcome>>(
       `/api/super-admin/requests/${id}/approve`,
-      credentials
+      credentials,
+      { timeout: 60000 } // waits on the credentials email
     );
     return { data: res.data.data, message: res.data.message || '' };
   },
@@ -1782,7 +1783,8 @@ const superAdminApi = {
   ): Promise<{ message: string }> => {
     const res = await apiClient.post<ApiResponse<{ username: string }>>(
       `/api/super-admin/requests/${id}/resend`,
-      credentials
+      credentials,
+      { timeout: 60000 } // waits on the credentials email
     );
     return { message: res.data.message || '' };
   },
@@ -1816,7 +1818,8 @@ const superAdminApi = {
   ): Promise<{ message: string }> => {
     const res = await apiClient.post<ApiResponse<unknown>>(
       `/api/super-admin/managers/${id}/reset-password`,
-      credentials
+      credentials,
+      { timeout: 60000 } // waits on the credentials email
     );
     return { message: res.data.message || '' };
   },
@@ -1887,7 +1890,8 @@ const superAdminApi = {
   ): Promise<{ message: string }> => {
     const res = await apiClient.post<ApiResponse<unknown>>(
       `/api/super-admin/accounts/detail/${id}/password`,
-      credentials
+      credentials,
+      { timeout: 60000 } // waits on the credentials email
     );
     return { message: res.data.message || '' };
   },
@@ -2025,7 +2029,10 @@ const superAdminApi = {
   ): Promise<{ username: string; message: string; emailSent: boolean }> => {
     const res = await apiClient.post<
       ApiResponse<{ username: string; email: { sent: boolean; error?: string } }>
-    >(`/api/super-admin/manage/businesses/${businessId}/password`, payload);
+    >(`/api/super-admin/manage/businesses/${businessId}/password`, payload, {
+      // Waits on the credentials email and the WhatsApp notice.
+      timeout: 60000,
+    });
     return {
       username: res.data.data.username,
       message: res.data.message || '',
