@@ -214,9 +214,19 @@ export default function SuperAdminManageBusinessesScreen({ navigation }: any) {
                 {shown.map((b) => (
                   <View key={b.id} style={sa.tableRow}>
                     <View style={{ width: COLS.business, paddingRight: SPACING.xs }}>
-                      <Text style={sa.td} numberOfLines={2}>{b.name}</Text>
+                      {/* ESTABLISHMENT NAME LEADS, legal name beneath it.
+                          The two swapped places and styles: the
+                          establishment is what this business is known and
+                          searched by, and the legal name is the formality
+                          underneath. Only the slots changed -- `b.name` is
+                          still the legal-name value it always was, and the
+                          second line still appears only when it says
+                          something the first one did not. */}
+                      <Text style={sa.td} numberOfLines={2}>
+                        {b.establishment_name || b.name}
+                      </Text>
                       {b.establishment_name && b.establishment_name !== b.name ? (
-                        <Text style={sa.tdMuted} numberOfLines={1}>{b.establishment_name}</Text>
+                        <Text style={sa.tdMuted} numberOfLines={1}>{b.name}</Text>
                       ) : null}
                       <Text style={sa.tdMuted} numberOfLines={1}>
                         {b.order_count} order{b.order_count === 1 ? '' : 's'}
