@@ -275,7 +275,11 @@ async function fetchEligibleLines(limit: number): Promise<EligibleLine[]> {
               IF(LOWER(oi.service_name) LIKE '%towel%', 'TOWEL', 'GENERAL')
             ) AS washing_group,
             o.accepted_at,
-            TIMESTAMPDIFF(MINUTE, o.accepted_at, UTC_TIMESTAMP()) AS waiting_minutes
+            -- BOTH SIDES ON ONE CLOCK. accepted_at is written by NOW(), so
+            -- measuring it against UTC_TIMESTAMP() subtracted the offset from
+            -- every row: waiting_minutes read 330 minutes short, and went
+            -- negative for anything accepted within the last 5.5 hours.
+            TIMESTAMPDIFF(MINUTE, o.accepted_at, NOW()) AS waiting_minutes
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        LEFT JOIN services s ON s.id = oi.service_id

@@ -856,7 +856,12 @@ export async function importWalkingOrder(
                            is_backdated, entry_source, entered_by, entered_at)
        VALUES (?, ?, ?, 'standard', ?, 'COMPLETED', ?, ?, ?, ?,
                CONVERT_TZ(TIMESTAMP(?, '12:00:00'), ?, '+00:00'),
-               TRUE, 'walking_order_excel', ?, UTC_TIMESTAMP())`,
+               -- NOW(), not UTC_TIMESTAMP(): entered_at is a DATETIME, which
+               -- stores exactly what it is given. Every other DATETIME in the
+               -- schema is written by NOW() and therefore holds a business-zone
+               -- wall clock, and mysql2 now reads them all back as that zone.
+               -- UTC_TIMESTAMP() here made this the one column that disagreed.
+               TRUE, 'walking_order_excel', ?, NOW())`,
       [
         orderNumber,
         businessUserId,

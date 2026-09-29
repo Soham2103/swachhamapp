@@ -346,7 +346,12 @@ export async function createDirectEntry(
                            is_backdated, entry_source, entered_by, entered_at)
        VALUES (?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?,
                FROM_UNIXTIME(?),
-               TRUE, 'direct_entry_admin', ?, UTC_TIMESTAMP())`,
+               -- NOW(), not UTC_TIMESTAMP(): entered_at is a DATETIME, which
+               -- stores exactly what it is given. Every other DATETIME in the
+               -- schema is written by NOW() and therefore holds a business-zone
+               -- wall clock, and mysql2 now reads them all back as that zone.
+               -- UTC_TIMESTAMP() here made this the one column that disagreed.
+               TRUE, 'direct_entry_admin', ?, NOW())`,
       [
         orderNumber,
         businessUserId,

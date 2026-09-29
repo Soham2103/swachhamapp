@@ -13,6 +13,26 @@ const pool = mysql.createPool({
   ssl: config.DATABASE_SSL ? { rejectUnauthorized: false } : undefined,
   supportBigNumbers: true,
   bigNumberStrings: true,
+  /*
+   * THE DRIVER'S CLOCK, MATCHED TO THE SESSION'S.
+   *
+   * `SET time_zone` below tells MySQL which zone to render DATETIME and
+   * TIMESTAMP values in. THIS tells mysql2 which zone to read them back as,
+   * and which to write JS Date parameters in. They are two separate
+   * settings and only this one was missing.
+   *
+   * Unset, mysql2 falls back to the NODE PROCESS's zone. The two therefore
+   * agreed only on a developer machine already running IST. On Railway the
+   * process runs UTC, so every timestamp the API returned was 5.5 hours
+   * ahead: an order placed 10:07 AM read 3:37 PM, and an evening one rolled
+   * over to the next day. Pinning it here fixes reads and writes together,
+   * on any host, and removes the need for per-query formatting.
+   *
+   * This only affects marshalling between JS and SQL strings. Comparisons
+   * the database makes itself -- NOW(), TIMESTAMPDIFF, `expires_at < NOW()`
+   * -- never involved this setting and are unchanged.
+   */
+  timezone: config.DATABASE_TIMEZONE,
   typeCast: function (field: any, next: () => void) {
     // Convert TINYINT(1) to boolean
     if (field.type === 'TINY' && field.length === 1) {
