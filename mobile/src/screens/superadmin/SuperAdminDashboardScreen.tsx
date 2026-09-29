@@ -351,6 +351,18 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
           <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
         </TouchableOpacity>
 
+        {/* GST Report: the issued invoices for a financial period, as the
+            return needs them. A read beside the other read-only entries --
+            it issues no invoice and changes none. */}
+        <TouchableOpacity
+          style={[styles.wideAction, { marginBottom: SPACING.sm }]}
+          onPress={() => navigation.navigate('SuperAdminGstReport')}
+        >
+          <Ionicons name="receipt-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.wideActionText}>GST Report</Text>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
+        </TouchableOpacity>
+
         {/* Ticket Insight: one day's tickets and where each stands. A read,
             beside the other read-only admin entries -- the working queue
             lives on the Tickets screen and is untouched. */}

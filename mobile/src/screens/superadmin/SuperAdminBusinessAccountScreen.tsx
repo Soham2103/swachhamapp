@@ -142,6 +142,15 @@ export async function runPdfFileAction(
     shareTitle: string;
     /** Confirmation shown after a successful save. */
     savedMessage: string;
+    /**
+     * What KIND of file this is, for the share sheet and the saved copy.
+     *
+     * Defaults to PDF, which is what every existing caller passes nothing
+     * for and therefore still gets. The GST report reuses this function for
+     * its Excel export, and a spreadsheet saved as application/pdf opens in
+     * the wrong app.
+     */
+    mimeType?: string;
   }
 ): Promise<void> {
   const { uri, fileName } = file;
@@ -152,7 +161,7 @@ export async function runPdfFileAction(
       return;
     }
     await Sharing.shareAsync(uri, {
-      mimeType: 'application/pdf',
+      mimeType: opts.mimeType || 'application/pdf',
       dialogTitle: opts.shareTitle,
       UTI: 'com.adobe.pdf',
     });
@@ -226,7 +235,7 @@ export async function runPdfFileAction(
   const dest = await FileSystem.StorageAccessFramework.createFileAsync(
     perm.directoryUri,
     opts.saveName,
-    'application/pdf'
+    opts.mimeType || 'application/pdf'
   );
   await FileSystem.writeAsStringAsync(dest, base64, { encoding: 'base64' });
   Alert.alert('Saved', opts.savedMessage);

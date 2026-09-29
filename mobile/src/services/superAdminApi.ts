@@ -1123,6 +1123,72 @@ export interface ManagerAccount {
   rejected: number;
 }
 
+/* ===================================================================
+ * GST REPORT
+ * =================================================================== */
+
+export type GstSegment = 'B2B' | 'B2C';
+export type GstPeriodType = 'MONTHLY' | 'QUARTERLY' | 'HALF_YEARLY' | 'YEARLY';
+
+export interface GstReportQuery {
+  segment: GstSegment;
+  period_type: GstPeriodType;
+  /**
+   * For MONTHLY this is the CALENDAR year; for the other three it is the
+   * year the FINANCIAL year starts in, so 2026 means FY 2026-27.
+   */
+  year: number;
+  month?: number;
+  quarter?: number;
+  half?: number;
+}
+
+export interface GstReportRow {
+  name: string;
+  gst_number: string | null;
+  invoice_number: string;
+  invoice_date: string;
+  total_invoice_value: number;
+  taxable_value: number;
+  tax_rate: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+}
+
+export interface GstReport {
+  segment: GstSegment;
+  period: { type: GstPeriodType; from: string; to: string; label: string; fileLabel: string };
+  rows: GstReportRow[];
+  totals: {
+    invoice_count: number;
+    total_invoice_value: number;
+    taxable_value: number;
+    cgst: number;
+    sgst: number;
+    igst: number;
+  };
+  supplier_state: string;
+}
+
+/** Only the keys the chosen period actually uses, so no stray month on a FY. */
+function gstReportParams(q: GstReportQuery): Record<string, string> {
+  const out: Record<string, string> = {
+    segment: q.segment,
+    period_type: q.period_type,
+    year: String(q.year),
+  };
+  if (q.period_type === 'MONTHLY' && q.month) out.month = String(q.month);
+  if (q.period_type === 'QUARTERLY' && q.quarter) out.quarter = String(q.quarter);
+  if (q.period_type === 'HALF_YEARLY' && q.half) out.half = String(q.half);
+  return out;
+}
+
+/** The same params as a query string, for the download URLs. */
+function gstReportQueryString(q: GstReportQuery): string {
+  return new URLSearchParams(gstReportParams(q)).toString();
+}
+
 const superAdminApi = {
   /**
    * Verifies a GSTIN through the backend, which is what talks to the GST
@@ -2039,6 +2105,36 @@ const superAdminApi = {
       emailSent: Boolean(res.data.data.email?.sent),
     };
   },
+
+  /* =================================================================
+   * GST REPORT
+   *
+   * Three views of one report. The query is identical for all three, so the
+   * screen, the PDF and the Excel cannot show different figures for the
+   * same period -- the server builds the rows once and renders them.
+   * ================================================================= */
+
+  /** The rows and totals, for the screen. */
+  getGstReport: async (params: GstReportQuery): Promise<GstReport> => {
+    const res = await apiClient.get<ApiResponse<GstReport>>(
+      '/api/super-admin/gst-report',
+      { params: gstReportParams(params) }
+    );
+    return res.data.data;
+  },
+
+  /**
+   * The same report as a document.
+   *
+   * URLs rather than response bodies because both are fetched with
+   * `FileSystem.downloadAsync`, the same way every other report is -- it
+   * makes its own request, so `authHeader()` supplies the bearer token.
+   */
+  gstReportPdfUrl: (params: GstReportQuery): string =>
+    `${API_BASE_URL}/api/super-admin/gst-report.pdf?${gstReportQueryString(params)}`,
+
+  gstReportXlsxUrl: (params: GstReportQuery): string =>
+    `${API_BASE_URL}/api/super-admin/gst-report.xlsx?${gstReportQueryString(params)}`,
 
   /**
    * The Business Profile PDF for ONE business.

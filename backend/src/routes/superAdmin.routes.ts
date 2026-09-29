@@ -12,6 +12,7 @@ import {
 } from '../services/superAdmin.service';
 import { sendSuccess } from '../utils/response';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth';
+import gstReportRoutes from './gstReport.routes';
 import { logger } from '../utils/logger';
 import { AppError } from '../utils/appError';
 import { verifyGstin, verifyGSTIN } from '../services/gstVerification.service';
@@ -110,6 +111,17 @@ router.use('/', storeRoutes);
  * Generate Invoice was not reimplemented; only the button moved.
  */
 router.use('/', businessAccountRoutes);
+
+/* ---- GST Report ----
+ *
+ * Mounted here for the same reason as everything above: it inherits the
+ * `authenticate` + `authorize('SUPER_ADMIN')` pair, so the return data for
+ * every business is Super Admin only by construction.
+ *
+ * A READ over invoices that already exist. It issues nothing and
+ * regenerates nothing -- the existing invoice endpoints are untouched.
+ */
+router.use('/', gstReportRoutes);
 
 /* ---- Purchase, Supplier and Expense ----
  *
