@@ -117,6 +117,12 @@ interface AppConfig {
   SMTP_PASSWORD: string;
   /** Overrides the From header; falls back to the company name and address. */
   SMTP_FROM: string;
+  /**
+   * HTTPS mail relay (a Google Apps Script web app). When set it is used
+   * instead of SMTP, because hosts like Railway block outbound SMTP ports.
+   */
+  EMAIL_RELAY_URL: string;
+  EMAIL_RELAY_SECRET: string;
 
   // --- Firebase Cloud Messaging (push notifications) ---
   //
@@ -387,6 +393,8 @@ const config: AppConfig = {
   SMTP_USER: optionalEnv('SMTP_USER', ''),
   SMTP_PASSWORD: optionalEnv('SMTP_PASSWORD', ''),
   SMTP_FROM: optionalEnv('SMTP_FROM', ''),
+  EMAIL_RELAY_URL: optionalEnv('EMAIL_RELAY_URL', ''),
+  EMAIL_RELAY_SECRET: optionalEnv('EMAIL_RELAY_SECRET', ''),
   COMPANY_PHONE: optionalEnv('COMPANY_PHONE', '9684029990'),
   COMPANY_BANK_NAME: optionalEnv(
     'COMPANY_BANK_NAME',

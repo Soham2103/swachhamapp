@@ -29,14 +29,24 @@ export interface SendResult {
 
 let cached: Transporter | null = null;
 
-/** True when enough SMTP settings exist to attempt a send. */
+/** True when the HTTPS relay is set up; it then takes precedence over SMTP. */
+function isRelayConfigured(): boolean {
+  return Boolean(config.EMAIL_RELAY_URL && config.EMAIL_RELAY_SECRET);
+}
+
+/** True when enough settings exist to attempt a send. */
 export function isEmailConfigured(): boolean {
-  return Boolean(config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASSWORD);
+  return (
+    isRelayConfigured() ||
+    Boolean(config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASSWORD)
+  );
 }
 
 /** Which settings are missing, for an operator-facing message. */
 export function missingEmailSettings(): string[] {
   const missing: string[] = [];
+  if (config.EMAIL_RELAY_URL && !config.EMAIL_RELAY_SECRET) return ['EMAIL_RELAY_SECRET'];
+  if (config.EMAIL_RELAY_SECRET && !config.EMAIL_RELAY_URL) return ['EMAIL_RELAY_URL'];
   if (!config.SMTP_HOST) missing.push('SMTP_HOST');
   if (!config.SMTP_USER) missing.push('SMTP_USER');
   if (!config.SMTP_PASSWORD) missing.push('SMTP_PASSWORD');
@@ -59,6 +69,13 @@ function transport(): Transporter {
     auth: { user: config.SMTP_USER, pass: config.SMTP_PASSWORD },
     pool: true,
     maxConnections: 3,
+    // Fail fast. Nodemailer's defaults wait up to two minutes for a blocked
+    // port (Railway drops outbound SMTP below the Pro plan), which outlives
+    // the app's request timeout and surfaces as "Network Error" even though
+    // the account change already succeeded.
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 15000,
   });
   return cached;
 }
@@ -85,6 +102,8 @@ export async function send(mail: MailInput): Promise<SendResult> {
     return { sent: false, error };
   }
 
+  if (isRelayConfigured()) return sendViaRelay(mail);
+
   try {
     const info = await transport().sendMail({
       from: config.SMTP_FROM || `${config.COMPANY_LEGAL_NAME} <${config.COMPANY_EMAIL}>`,
@@ -100,6 +119,52 @@ export async function send(mail: MailInput): Promise<SendResult> {
   } catch (error: any) {
     const message = String(error?.message || 'Unknown mail error').slice(0, 400);
     logger.error(`[Email] failed to send "${mail.subject}" to ${mail.to}: ${message}`);
+    return { sent: false, error: message };
+  }
+}
+
+/**
+ * Sends through the Google Apps Script relay (see scripts/email-relay.gs).
+ *
+ * Plain HTTPS, so it works where outbound SMTP is blocked. The script sends
+ * from the Gmail account that deployed it. Same contract as `send`: never
+ * throws, and never logs the body.
+ */
+async function sendViaRelay(mail: MailInput): Promise<SendResult> {
+  try {
+    const response = await fetch(config.EMAIL_RELAY_URL, {
+      method: 'POST',
+      // text/plain keeps Apps Script from rejecting the request; the script
+      // parses the JSON itself.
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        secret: config.EMAIL_RELAY_SECRET,
+        to: mail.to,
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+        name: config.COMPANY_LEGAL_NAME,
+      }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(20000),
+    });
+    const raw = await response.text();
+    let result: { ok?: boolean; error?: string } = {};
+    try {
+      result = JSON.parse(raw);
+    } catch {
+      result = { ok: false, error: `Relay returned HTTP ${response.status} (not JSON).` };
+    }
+    if (!response.ok || !result.ok) {
+      const message = String(result.error || `Relay returned HTTP ${response.status}`).slice(0, 400);
+      logger.error(`[Email] relay failed to send "${mail.subject}" to ${mail.to}: ${message}`);
+      return { sent: false, error: message };
+    }
+    logger.info(`[Email] sent "${mail.subject}" to ${mail.to} via relay`);
+    return { sent: true };
+  } catch (error: any) {
+    const message = String(error?.message || 'Unknown relay error').slice(0, 400);
+    logger.error(`[Email] relay failed to send "${mail.subject}" to ${mail.to}: ${message}`);
     return { sent: false, error: message };
   }
 }
