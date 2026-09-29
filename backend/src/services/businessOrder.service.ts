@@ -557,6 +557,30 @@ async function createOrder(
   }
 }
 
+/**
+ * `created_at` AS AN EXPLICIT UTC INSTANT, e.g. `2026-09-29T04:37:37Z`.
+ *
+ * WHY THE COLUMN CANNOT BE SELECTED PLAINLY.
+ *
+ * Every connection runs `SET time_zone = DATABASE_TIMEZONE` (+05:30), so
+ * MySQL renders this TIMESTAMP as an IST wall clock: `2026-09-29 10:07:37`.
+ * mysql2 then turns that string into a JS Date using ITS OWN `timezone`
+ * option, which is not set and therefore defaults to the NODE PROCESS's
+ * zone. The two only agree when the process happens to run in IST.
+ *
+ * On Railway the process runs UTC, so `10:07:37` was read back as
+ * 10:07:37 UTC -- serialised as `2026-09-29T10:07:37.000Z` and displayed by
+ * the app, in IST, as 3:37 PM. An order placed at 10:07 AM read 3:37 PM,
+ * and an evening order crossed midnight and showed the next day's date.
+ *
+ * Formatting the instant in SQL removes the guess: the string already says
+ * which zone it is in, so it survives any process timezone. The same idiom
+ * as `sorter.service`, which converts FROM `@@session.time_zone` rather
+ * than assuming the column reads as UTC.
+ */
+const CREATED_AT_UTC_SQL =
+  `DATE_FORMAT(CONVERT_TZ(o.created_at, @@session.time_zone, '+00:00'), '%Y-%m-%dT%H:%i:%sZ')`;
+
 export interface BusinessOrderSummary {
   id: string;
   order_number: string;
@@ -569,7 +593,8 @@ export interface BusinessOrderSummary {
   total_quantity: number;
   /** SUM(item weight x quantity) for the order, in kg. */
   total_weight_kg: number;
-  created_at: Date;
+  /** ISO-8601 UTC, e.g. `2026-09-29T04:37:37Z`. See CREATED_AT_UTC_SQL. */
+  created_at: string;
   /**
    * The collection a Manager assigned, or NULL when none has been.
    *
@@ -585,7 +610,8 @@ export interface BusinessOrderSummary {
 async function getOrders(businessUserId: string): Promise<BusinessOrderSummary[]> {
   const result = await query<BusinessOrderSummary>(
     `SELECT o.id, o.order_number, o.laundry_type, o.order_type, o.service_type,
-            s.name AS service_name, o.status, o.created_at,
+            s.name AS service_name, o.status,
+            ${CREATED_AT_UTC_SQL} AS created_at,
             DATE_FORMAT(o.assigned_pickup_date, '%Y-%m-%d') AS assigned_pickup_date,
             o.assigned_pickup_time,
             COUNT(oi.id) AS item_count,
@@ -739,7 +765,8 @@ async function fetchOrderDetail(
     `SELECT o.id, o.order_number, o.laundry_type, o.order_type, o.service_type,
             -- Guest Laundry's room / staff selection. NULL on hotel orders.
             o.guest_laundry_for, o.guest_room_number, o.guest_staff_details,
-            s.name AS service_name, o.status, o.created_at,
+            s.name AS service_name, o.status,
+            ${CREATED_AT_UTC_SQL} AS created_at,
             ${BUSINESS_DISPLAY_NAME_SQL} AS business_name,
             bu.name AS contact_person_name,
             /*
