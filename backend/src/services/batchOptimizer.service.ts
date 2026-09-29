@@ -36,6 +36,22 @@ import { logger } from '../utils/logger';
 export type WashingGroup = 'TOWEL' | 'GENERAL';
 
 /**
+ * White or coloured, the second axis a drum is uniform in.
+ *
+ * INDEPENDENT OF `WashingGroup`. That keeps towels away from bedsheets and
+ * comes from the catalogue; this keeps white away from colour and comes from
+ * the Sorter's count. Two lines may share a drum only when BOTH match, so
+ * there are four kinds of load rather than two.
+ */
+export type ClothColour = 'WHITE' | 'COLOUR';
+
+/** Two lines may share a drum only if both axes agree. */
+const sameDrumKind = (
+  a: { washingGroup: WashingGroup; clothColour: ClothColour },
+  b: { washingGroup: WashingGroup; clothColour: ClothColour }
+) => a.washingGroup === b.washingGroup && a.clothColour === b.clothColour;
+
+/**
  * One eligible order line, as the optimiser sees it.
  *
  * A LINE IS SPLITTABLE, IN WHOLE PIECES. It may be spread across more than one
@@ -59,6 +75,8 @@ export interface OptimizerItem {
   orderNumber: string;
   itemName: string;
   washingGroup: WashingGroup;
+  /** Which pool these pieces came from. See ClothColour. */
+  clothColour: ClothColour;
   /** Pieces on this line. */
   quantity: number;
   /** The line's total weight in kg, from the order's own snapshot. */
@@ -105,6 +123,8 @@ export interface ProposedBatch {
   machineName: string;
   capacityKg: number;
   washingGroup: WashingGroup;
+  /** Every line in this drum shares it. See ClothColour. */
+  clothColour: ClothColour;
   items: ProposedLine[];
   totalWeightKg: number;
   remainingCapacityKg: number;
@@ -329,7 +349,7 @@ function topUpBySplitting(
   for (const batch of batches) {
     for (const item of candidates) {
       if (batch.remainingCapacityKg <= 0) break;
-      if (item.washingGroup !== batch.washingGroup) continue;
+      if (!sameDrumKind(item, batch)) continue;
       const pieces = piecesThatFit(item, left(item), batch.remainingCapacityKg);
       if (pieces > 0) takeInto(batch, item, pieces, state);
     }
@@ -338,8 +358,8 @@ function topUpBySplitting(
   // 2. Idle drums, largest first, but only for a load worth starting one for.
   const started: ProposedBatch[] = [];
   for (const machine of [...idleMachines].sort((a, b) => b.capacityKg - a.capacityKg)) {
-    // The highest-priority line with pieces left decides this drum's group,
-    // exactly as an anchor does in the whole-line search.
+    // The highest-priority line with pieces left decides this drum's group
+    // AND its colour, exactly as an anchor does in the whole-line search.
     const anchor = candidates.find((item) => left(item) > 0 && piecesThatFit(item, left(item), machine.capacityKg) > 0);
     if (!anchor) continue;
 
@@ -349,6 +369,7 @@ function topUpBySplitting(
       machineName: machine.name,
       capacityKg: machine.capacityKg,
       washingGroup: anchor.washingGroup,
+      clothColour: anchor.clothColour,
       items: [],
       totalWeightKg: 0,
       remainingCapacityKg: machine.capacityKg,
@@ -357,7 +378,7 @@ function topUpBySplitting(
 
     for (const item of candidates) {
       if (batch.remainingCapacityKg <= 0) break;
-      if (item.washingGroup !== batch.washingGroup) continue;
+      if (!sameDrumKind(item, batch)) continue;
       const pieces = piecesThatFit(item, left(item), batch.remainingCapacityKg);
       if (pieces > 0) takeInto(batch, item, pieces, state);
     }
@@ -418,6 +439,7 @@ interface Candidate {
   indices: number[];
   totalKg: number;
   washingGroup: WashingGroup;
+  clothColour: ClothColour;
 }
 
 interface SearchState {
@@ -453,6 +475,7 @@ function candidatesForMachine(
 
   const anchor = items[anchorIndex];
   const group = anchor.washingGroup;
+  const colour = anchor.clothColour;
 
   // COMPATIBLE ONLY, and capped. Same washing group, fits on its own, and not
   // the anchor itself. Capping keeps the exponent bounded; because the pool is
@@ -462,6 +485,7 @@ function candidatesForMachine(
       (i) =>
         i !== anchorIndex &&
         items[i].washingGroup === group &&
+        items[i].clothColour === colour &&
         round3(items[i].weightKg) <= capacityKg
     )
     .slice(0, CANDIDATE_POOL_CAP);
@@ -476,7 +500,12 @@ function candidatesForMachine(
    */
   const consider = (indices: number[], totalKg: number) => {
     state.candidates += 1;
-    const entry: Candidate = { indices: [...indices], totalKg: round3(totalKg), washingGroup: group };
+    const entry: Candidate = {
+      indices: [...indices],
+      totalKg: round3(totalKg),
+      washingGroup: group,
+      clothColour: colour,
+    };
     best.push(entry);
     best.sort((a, b) => {
       if (b.totalKg !== a.totalKg) return b.totalKg - a.totalKg;
@@ -541,6 +570,7 @@ interface PlanBatch {
   indices: number[];
   totalKg: number;
   washingGroup: WashingGroup;
+  clothColour: ClothColour;
 }
 
 interface Plan {
@@ -646,6 +676,7 @@ function search(items: OptimizerItem[], machines: OptimizerMachine[]): { best: P
           indices: candidate.indices,
           totalKg: candidate.totalKg,
           washingGroup: candidate.washingGroup,
+          clothColour: candidate.clothColour,
         });
         build(depth + 1, next, batches);
         batches.pop();
@@ -781,6 +812,7 @@ export function planBatches(
       machineName: batch.machine.name,
       capacityKg: batch.machine.capacityKg,
       washingGroup: batch.washingGroup,
+      clothColour: batch.clothColour,
       items,
       totalWeightKg: totalKg,
       remainingCapacityKg: round3(batch.machine.capacityKg - totalKg),
@@ -883,6 +915,7 @@ function searchWithAnchor(items: OptimizerItem[], machines: OptimizerMachine[]):
         indices: candidate.indices,
         totalKg: candidate.totalKg,
         washingGroup: candidate.washingGroup,
+        clothColour: candidate.clothColour,
       };
 
       for (const ordering of permutations(others)) {
@@ -906,6 +939,7 @@ function searchWithAnchor(items: OptimizerItem[], machines: OptimizerMachine[]):
               indices: next.indices,
               totalKg: next.totalKg,
               washingGroup: next.washingGroup,
+              clothColour: next.clothColour,
             });
             build(depth + 1, merged, batches);
             batches.pop();

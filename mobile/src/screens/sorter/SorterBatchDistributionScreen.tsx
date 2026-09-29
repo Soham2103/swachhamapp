@@ -82,6 +82,10 @@ export default function SorterBatchDistributionScreen({ navigation, route }: any
           lines: batch.items.map((item) => ({
             orderItemId: item.order_item_id,
             quantity: item.quantity,
+            // WHICH POOL. A line can hold white and coloured pieces, so the
+            // id alone does not say which of them this drum was planned to
+            // take; the server defaults a missing colour to white.
+            clothColour: item.cloth_colour,
           })),
         }))
       );

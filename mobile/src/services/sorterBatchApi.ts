@@ -45,6 +45,14 @@ export type BatchStatus =
   | 'COMPLETED'
   | 'CANCELLED';
 
+/**
+ * White or coloured cloth, the second axis a drum is uniform in.
+ *
+ * Independent of `WashingGroup`: that keeps towels away from bedsheets, this
+ * keeps white away from colour. A batch matches on both.
+ */
+export type ClothColour = 'WHITE' | 'COLOUR';
+
 /** One approved, unbatched order line waiting for a machine. */
 export interface EligibleLine {
   order_item_id: string;
@@ -52,6 +60,14 @@ export interface EligibleLine {
   order_number: string;
   item_name: string;
   washing_group: WashingGroup;
+  /**
+   * Which pool these pieces come from.
+   *
+   * A line holding both white and coloured pieces appears TWICE in this
+   * list, once per pool, each carrying only that pool's pieces. They are
+   * separate units of work because they cannot share a drum.
+   */
+  cloth_colour: ClothColour;
   quantity: number;
   weight_kg: number;
   /** When the SORTER APPROVED the order — the batch priority clock. */
@@ -84,6 +100,8 @@ export interface ProposedItem {
   /** Pieces on the whole line, so the screen can show "13 of 50". */
   ordered_quantity?: number;
   washing_group: WashingGroup;
+  /** Sent back on confirm so the pieces are taken from the planned pool. */
+  cloth_colour: ClothColour;
   approved_at: string;
 }
 
@@ -93,6 +111,8 @@ export interface ProposedBatch {
   machine_name: string;
   capacity_kg: number;
   washing_group: WashingGroup;
+  /** Every line in this drum shares it. */
+  cloth_colour: ClothColour;
   total_weight_kg: number;
   remaining_capacity_kg: number;
   /** (total / capacity) * 100, calculated by the server. */
@@ -227,7 +247,16 @@ export const sorterBatchApi = {
    * REGENERATE.
    */
   confirmBatch: async (
-    batches: Array<{ machineId: string; lines: Array<{ orderItemId: string; quantity: number }> }>
+    batches: Array<{
+      machineId: string;
+      /*
+       * `clothColour` is what tells the server WHICH pieces of the line to
+       * take. Omitting it means white, so a line planned as coloured would
+       * silently be committed against its white pool -- send what the
+       * proposal returned.
+       */
+      lines: Array<{ orderItemId: string; quantity: number; clothColour: ClothColour }>;
+    }>
   ): Promise<ApiResponse<{ batches: BatchRecord[]; total_weight_kg: number }>> => {
     const response = await apiClient.post<
       ApiResponse<{ batches: BatchRecord[]; total_weight_kg: number }>

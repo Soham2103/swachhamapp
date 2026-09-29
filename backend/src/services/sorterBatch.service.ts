@@ -109,12 +109,30 @@ export type BatchStatus =
   | 'COMPLETED'
   | 'CANCELLED';
 
+/**
+ * Which pool a batch, or a line within one, belongs to.
+ *
+ * INDEPENDENT OF `washing_group`. That says which drum an ITEM may share --
+ * towels not with bedsheets -- and is a property of the catalogue entry.
+ * This says which pool its PIECES came from, and is a property of the
+ * Sorter's count. A batch is one of each, so there are four kinds of load.
+ */
+export type ClothColour = 'WHITE' | 'COLOUR';
+
+export const CLOTH_COLOURS: ClothColour[] = ['WHITE', 'COLOUR'];
+
+/** Anything not exactly 'COLOUR' is white, so a bad value can never widen a pool. */
+export const toClothColour = (value: unknown): ClothColour =>
+  String(value ?? '').toUpperCase() === 'COLOUR' ? 'COLOUR' : 'WHITE';
+
 export interface EligibleLine {
   order_item_id: string;
   order_id: string;
   order_number: string;
   item_name: string;
   washing_group: WashingGroup;
+  /** Which pool these pieces came from. See ClothColour. */
+  cloth_colour: ClothColour;
   quantity: number;
   weight_kg: number;
   approved_at: Date;
@@ -204,7 +222,7 @@ function toMachine(row: any): MachineRecord {
  * Written once and used by BOTH the eligibility read and the batch-creation
  * read, so the preview and what is actually built can never disagree.
  */
-const BATCHABLE_QUANTITY_SQL = `
+const WHITE_BATCHABLE_SQL = `
   CASE
     WHEN pi.white_cloth_count IS NULL
      AND pi.color_cloth_count IS NULL
@@ -228,6 +246,66 @@ const BATCHABLE_QUANTITY_SQL = `
   END`;
 
 /**
+ * THE SAME RULE, ON THE COLOUR SIDE.
+ *
+ * Mirrors WHITE_BATCHABLE_SQL field for field -- colour count, less colour
+ * defects, less colour soaked -- because the Sorter's four figures split the
+ * line into exactly two pools and nothing about colour makes it a different
+ * kind of arithmetic.
+ *
+ * AN UNCOUNTED LINE YIELDS ZERO HERE, AND THIS IS THE IMPORTANT PART.
+ *
+ * With all four figures NULL the white expression above already claims the
+ * WHOLE ordered quantity, exactly as it did before colour was batchable.
+ * Returning the ordered quantity here as well would offer the same pieces
+ * twice, once to a white drum and once to a coloured one. An uncounted line
+ * has nothing KNOWN to be coloured, so it contributes nothing to this pool
+ * and the previous behaviour is preserved untouched.
+ */
+const COLOUR_BATCHABLE_SQL = `
+  CASE
+    WHEN pi.white_cloth_count IS NULL
+     AND pi.color_cloth_count IS NULL
+     AND pi.white_socked IS NULL
+     AND pi.color_socked IS NULL
+    THEN 0
+    ELSE LEAST(
+      COALESCE(oi.original_quantity, oi.quantity),
+      GREATEST(
+        COALESCE(pi.color_cloth_count, 0)
+          - COALESCE(oi.color_defective_quantity, 0)
+          - COALESCE(pi.color_socked, 0),
+        0
+      )
+    )
+  END`;
+
+/** The batchable expression for one pool. */
+const batchableSqlFor = (colour: ClothColour) =>
+  colour === 'COLOUR' ? COLOUR_BATCHABLE_SQL : WHITE_BATCHABLE_SQL;
+
+/** One line's pieces within one pool: the unit a drum is filled from. */
+interface PoolRef {
+  id: string;
+  colour: ClothColour;
+}
+
+/**
+ * The key a line's pieces are counted under while a batch is confirmed.
+ *
+ * `order_item_id` alone stopped being unique once a line could contribute to
+ * two drums; keying the maps on the pair is what keeps the white and coloured
+ * halves of one line from consuming each other's remaining pieces.
+ */
+const poolKey = (id: string, colour: ClothColour) => `${id}|${colour}`;
+
+/** The locked row's batchable count for one pool. */
+const batchableOf = (line: any, colour: ClothColour) =>
+  Number(
+    (colour === 'COLOUR' ? line?.colour_batchable_quantity : line?.white_batchable_quantity) || 0
+  );
+
+/**
  * The eligible lines, and only them.
  *
  * ENFORCED IN SQL, not in the app. The four conditions the requirement lists
@@ -244,22 +322,30 @@ const BATCHABLE_QUANTITY_SQL = `
  * own name as the fallback for a line whose catalogue row was since deleted
  * (order_items.service_id is ON DELETE SET NULL).
  */
-async function fetchEligibleLines(limit: number): Promise<EligibleLine[]> {
+async function fetchEligibleLinesFor(
+  colour: ClothColour,
+  limit: number
+): Promise<EligibleLine[]> {
+  const batchableSql = batchableSqlFor(colour);
   const result = await query<any>(
     `SELECT oi.id AS order_item_id,
             oi.order_id,
             o.order_number,
             oi.service_name AS item_name,
             COALESCE(oi.original_quantity, oi.quantity) AS ordered_quantity,
-            -- What may actually be washed: white, non-soaked cloth only.
-            -- See BATCHABLE_QUANTITY_SQL.
-            ${BATCHABLE_QUANTITY_SQL} AS batchable_quantity,
+            -- What may actually be washed from THIS pool. See
+            -- WHITE_BATCHABLE_SQL / COLOUR_BATCHABLE_SQL.
+            ${batchableSql} AS batchable_quantity,
             -- PIECES ALREADY IN A LIVE BATCH. Since a line is splittable this
             -- is no longer all-or-nothing: 57 of 60 towels may be washing
             -- while the last 3 are still waiting for a drum.
+            -- SCOPED TO THIS POOL. A line can have pieces in both a white
+            -- and a coloured drum, so netting against every batch row would
+            -- let one pool's progress hide the other's remaining work.
             COALESCE((
               SELECT SUM(boi.quantity) FROM batch_order_items boi
                WHERE boi.active_order_item_id = oi.id
+                 AND boi.cloth_colour = ?
             ), 0) AS batched_quantity,
             -- The order's OWN weight snapshot, which is what every other
             -- screen shows. The fallback recomputes the same
@@ -289,16 +375,18 @@ async function fetchEligibleLines(limit: number): Promise<EligibleLine[]> {
        LEFT JOIN pending_item pi ON pi.order_item_id = oi.id
       WHERE o.status = ?
         AND o.accepted_at IS NOT NULL
-        -- Compared against the BATCHABLE quantity, not the ordered one, so a
-        -- line whose washable pieces are all in a drum drops out — and a line
-        -- that is entirely colour or soaking never appears at all.
-        AND ${BATCHABLE_QUANTITY_SQL} > COALESCE((
+        -- Compared against the BATCHABLE quantity for this pool, not the
+        -- ordered one, so a line whose washable pieces are all in a drum
+        -- drops out — and a line with nothing in this pool at all, such as
+        -- an all-soaked one, never appears in it.
+        AND ${batchableSql} > COALESCE((
               SELECT SUM(boi.quantity) FROM batch_order_items boi
                WHERE boi.active_order_item_id = oi.id
+                 AND boi.cloth_colour = ?
             ), 0)
       ORDER BY o.accepted_at ASC, o.id ASC, oi.id ASC
       LIMIT ${Math.max(1, Math.floor(limit))}`,
-    [BATCHABLE_ORDER_STATUS]
+    [colour, BATCHABLE_ORDER_STATUS, colour]
   );
 
   return result.rows.map((row) => {
@@ -332,12 +420,46 @@ async function fetchEligibleLines(limit: number): Promise<EligibleLine[]> {
       order_number: row.order_number,
       item_name: row.item_name,
       washing_group: (row.washing_group === 'TOWEL' ? 'TOWEL' : 'GENERAL') as WashingGroup,
+      cloth_colour: colour,
       quantity: remaining,
       weight_kg: remainingKg,
       approved_at: row.accepted_at,
       waiting_minutes: Math.max(0, Number(row.waiting_minutes || 0)),
     };
   });
+}
+
+/**
+ * Both pools, newest-waiting first, as one list.
+ *
+ * Each pool is read with its own limit and the two are merged, so a long
+ * queue of white cloth cannot starve the coloured pieces of a place in the
+ * window (or the reverse). The merged list is re-sorted on the same keys the
+ * single-pool read used, so the optimiser sees the ordering it always has.
+ *
+ * A line with pieces in both pools appears TWICE, once per colour, with the
+ * pieces of that pool only. They are separate units of work -- they cannot
+ * share a drum -- and the batched netting is per colour, so the same piece
+ * is never offered in both.
+ */
+async function fetchEligibleLines(limit: number): Promise<EligibleLine[]> {
+  const perPool = await Promise.all(
+    CLOTH_COLOURS.map((colour) => fetchEligibleLinesFor(colour, limit))
+  );
+
+  return perPool
+    .flat()
+    .sort((a, b) => {
+      const at = new Date(a.approved_at).getTime() - new Date(b.approved_at).getTime();
+      if (at !== 0) return at;
+      if (a.order_id !== b.order_id) return Number(a.order_id) - Number(b.order_id);
+      if (a.order_item_id !== b.order_item_id) {
+        return Number(a.order_item_id) - Number(b.order_item_id);
+      }
+      // White before colour, so a line's two halves read in a stable order.
+      return a.cloth_colour === b.cloth_colour ? 0 : a.cloth_colour === 'WHITE' ? -1 : 1;
+    })
+    .slice(0, Math.max(1, Math.floor(limit)));
 }
 
 /**
@@ -374,6 +496,8 @@ export interface ProposalBatchView {
   machine_name: string;
   capacity_kg: number;
   washing_group: WashingGroup;
+  /** Every line in this drum shares it. See ClothColour. */
+  cloth_colour: ClothColour;
   total_weight_kg: number;
   remaining_capacity_kg: number;
   utilization_percentage: number;
@@ -385,6 +509,8 @@ export interface ProposalBatchView {
     quantity: number;
     weight_kg: number;
     washing_group: WashingGroup;
+    /** Sent back on confirm so the pieces come from the planned pool. */
+    cloth_colour: ClothColour;
     approved_at: Date;
   }>;
 }
@@ -407,6 +533,7 @@ export interface BatchProposal {
     quantity: number;
     weight_kg: number;
     washing_group: WashingGroup;
+    cloth_colour: ClothColour;
     reason: string;
   }>;
   total_weight_kg: number;
@@ -450,6 +577,7 @@ async function optimizeBatches(): Promise<BatchProposal> {
     orderNumber: line.order_number,
     itemName: line.item_name,
     washingGroup: line.washing_group,
+    clothColour: line.cloth_colour,
     quantity: line.quantity,
     weightKg: line.weight_kg,
     approvedAt: new Date(line.approved_at),
@@ -457,7 +585,11 @@ async function optimizeBatches(): Promise<BatchProposal> {
 
   const result = planBatches(optimizerItems, availableMachines, { windowSize: WINDOW });
 
-  const byId = new Map(lines.map((line) => [line.order_item_id, line]));
+  // Keyed by POOL, not by line: a line with both white and coloured pieces
+  // is two entries here, and an id alone no longer identifies one of them.
+  const byId = new Map(
+    lines.map((line) => [poolKey(line.order_item_id, line.cloth_colour), line])
+  );
 
   const batches: ProposalBatchView[] = result.batches.map((batch) => ({
     machine_id: batch.machineId,
@@ -465,6 +597,7 @@ async function optimizeBatches(): Promise<BatchProposal> {
     machine_name: batch.machineName,
     capacity_kg: batch.capacityKg,
     washing_group: batch.washingGroup,
+    cloth_colour: batch.clothColour,
     total_weight_kg: batch.totalWeightKg,
     remaining_capacity_kg: batch.remainingCapacityKg,
     utilization_percentage: batch.utilizationPercentage,
@@ -481,7 +614,10 @@ async function optimizeBatches(): Promise<BatchProposal> {
       is_partial: item.isPartial,
       ordered_quantity: item.quantity,
       washing_group: item.washingGroup,
-      approved_at: byId.get(item.orderItemId)!.approved_at,
+      // Sent back on confirm so the pieces are taken from the pool they were
+      // planned from. Without it the confirm would default them to white.
+      cloth_colour: item.clothColour,
+      approved_at: byId.get(poolKey(item.orderItemId, item.clothColour))!.approved_at,
     })),
   }));
 
@@ -494,6 +630,7 @@ async function optimizeBatches(): Promise<BatchProposal> {
       quantity: entry.item.quantity,
       weight_kg: entry.item.weightKg,
       washing_group: entry.item.washingGroup,
+      cloth_colour: entry.item.clothColour,
       reason: entry.reason,
     })),
     ...weightless.map((line) => ({
@@ -504,6 +641,7 @@ async function optimizeBatches(): Promise<BatchProposal> {
       quantity: line.quantity,
       weight_kg: line.weight_kg,
       washing_group: line.washing_group,
+      cloth_colour: line.cloth_colour,
       reason: 'No standard weight is recorded for this item, so it cannot be planned against a machine capacity.',
     })),
   ];
@@ -532,6 +670,14 @@ export interface ConfirmBatchLine {
   orderItemId: string;
   /** Pieces of this line to put in this drum. Never more than are left. */
   quantity: number;
+  /**
+   * Which pool the pieces come from. Omitted means WHITE.
+   *
+   * A line holding both white and coloured pieces appears once per pool, in
+   * DIFFERENT batches -- the two cannot share a drum. Defaulting to white
+   * keeps every request written before colour was batchable valid.
+   */
+  clothColour?: ClothColour;
 }
 
 export interface ConfirmBatchInput {
@@ -557,6 +703,8 @@ export interface BatchRecord {
   machine_name: string;
   capacity_kg: number;
   washing_group: WashingGroup;
+  /** Every line in this drum shares it. See ClothColour. */
+  cloth_colour: ClothColour;
   total_weight_kg: number;
   item_count: number;
   status: BatchStatus;
@@ -645,7 +793,21 @@ async function confirmBatches(
    */
   const machineIds: string[] = [];
   const allItemIds: string[] = [];
-  /** Per batch, in input order: the lines and the pieces asked of each. */
+  /**
+   * Every (line, pool) this confirmation touches.
+   *
+   * The unit of work is no longer the line but the line WITHIN A POOL: a
+   * line holding both white and coloured pieces contributes to two drums and
+   * has to be counted, checked and written twice, independently.
+   */
+  const allPools: PoolRef[] = [];
+  const notePool = (id: string, colour: ClothColour) => {
+    if (!allItemIds.includes(id)) allItemIds.push(id);
+    if (!allPools.some((r) => r.id === id && r.colour === colour)) {
+      allPools.push({ id, colour });
+    }
+  };
+  /** Per batch, in input order: the pools and the pieces asked of each. */
   const requested: Array<Map<string, number>> = [];
 
   for (const batch of input) {
@@ -671,16 +833,22 @@ async function confirmBatches(
         if (!Number.isFinite(pieces) || !Number.isInteger(pieces) || pieces <= 0) {
           throw new AppError('Each batched line must name a whole number of pieces.', 400);
         }
-        perLine.set(id, (perLine.get(id) || 0) + pieces);
-        if (!allItemIds.includes(id)) allItemIds.push(id);
+        // Absent means WHITE, which is what every caller meant before colour
+        // was batchable, so an older client keeps working unchanged.
+        const colour = toClothColour(line?.clothColour);
+        const key = poolKey(id, colour);
+        perLine.set(key, (perLine.get(key) || 0) + pieces);
+        notePool(id, colour);
       }
     } else {
       for (const raw of Array.isArray(batch?.orderItemIds) ? batch.orderItemIds : []) {
+        // The id-only form has no colour to carry, so it means the WHITE
+        // pool -- the only one this form could ever have referred to.
         const id = String(raw);
         if (!/^\d+$/.test(id)) throw new AppError('Invalid order item reference.', 400);
         // WHOLE_LINE, resolved to the pieces remaining once the row is locked.
-        perLine.set(id, WHOLE_LINE);
-        if (!allItemIds.includes(id)) allItemIds.push(id);
+        perLine.set(poolKey(id, 'WHITE'), WHOLE_LINE);
+        notePool(id, 'WHITE');
       }
     }
 
@@ -734,10 +902,15 @@ async function confirmBatches(
                 s.washing_group,
                 IF(LOWER(oi.service_name) LIKE '%towel%', 'TOWEL', 'GENERAL')
               ) AS washing_group,
-              -- The same rule the eligibility read uses, on the LOCKED row.
+              -- The same rules the eligibility read uses, on the LOCKED row.
               -- Re-derived here rather than trusted from the request, so a
-              -- stale distribution cannot commit colour or soaking pieces.
-              ${BATCHABLE_QUANTITY_SQL} AS batchable_quantity
+              -- stale distribution cannot commit soaked or defective pieces,
+              -- or pieces from a pool the line does not actually have.
+              -- BOTH pools are read: which one applies depends on the colour
+              -- the request asked for, and a line may legitimately appear in
+              -- this confirmation once for each.
+              ${WHITE_BATCHABLE_SQL} AS white_batchable_quantity,
+              ${COLOUR_BATCHABLE_SQL} AS colour_batchable_quantity
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
          LEFT JOIN services s ON s.id = oi.service_id
@@ -799,15 +972,20 @@ async function confirmBatches(
      */
     const [takenRows]: any = await connection.execute(
       `SELECT boi.active_order_item_id AS order_item_id,
+              boi.cloth_colour,
               SUM(boi.quantity) AS pieces
          FROM batch_order_items boi
         WHERE boi.active_order_item_id IN (${allItemIds.map(() => '?').join(', ')})
-        GROUP BY boi.active_order_item_id
+        GROUP BY boi.active_order_item_id, boi.cloth_colour
           FOR UPDATE`,
       allItemIds
     );
+    // Grouped per pool: white pieces in a drum do not consume coloured ones.
     const alreadyBatched = new Map<string, number>(
-      takenRows.map((row: any) => [String(row.order_item_id), Number(row.pieces || 0)])
+      takenRows.map((row: any) => [
+        poolKey(String(row.order_item_id), toClothColour(row.cloth_colour)),
+        Number(row.pieces || 0),
+      ])
     );
 
     /**
@@ -820,39 +998,44 @@ async function confirmBatches(
      * cannot commit a piece this rule excludes.
      */
     const piecesLeft = new Map<string, number>();
-    for (const id of allItemIds) {
-      const line = lines.get(id);
-      const batchable = Number(line.batchable_quantity || 0);
-      piecesLeft.set(id, Math.max(0, batchable - (alreadyBatched.get(id) || 0)));
+    for (const ref of allPools) {
+      const line = lines.get(ref.id);
+      const batchable = batchableOf(line, ref.colour);
+      const key = poolKey(ref.id, ref.colour);
+      piecesLeft.set(key, Math.max(0, batchable - (alreadyBatched.get(key) || 0)));
     }
 
     // Resolve "everything left" now that the real figure is known, then check
     // the TOTAL asked across every batch in this one confirmation.
     const askedPerLine = new Map<string, number>();
     for (const perLine of requested) {
-      for (const [id, pieces] of perLine) {
-        const resolved = pieces === WHOLE_LINE ? piecesLeft.get(id) || 0 : pieces;
-        perLine.set(id, resolved);
-        askedPerLine.set(id, (askedPerLine.get(id) || 0) + resolved);
+      for (const [key, pieces] of perLine) {
+        const resolved = pieces === WHOLE_LINE ? piecesLeft.get(key) || 0 : pieces;
+        perLine.set(key, resolved);
+        askedPerLine.set(key, (askedPerLine.get(key) || 0) + resolved);
       }
     }
 
-    for (const id of allItemIds) {
-      const line = lines.get(id);
-      const left = piecesLeft.get(id) || 0;
-      const asked = askedPerLine.get(id) || 0;
+    for (const ref of allPools) {
+      const line = lines.get(ref.id);
+      const key = poolKey(ref.id, ref.colour);
+      const left = piecesLeft.get(key) || 0;
+      const asked = askedPerLine.get(key) || 0;
+      // Named in the message: "every piece is already batched" is confusing
+      // on a line whose OTHER pool is the one that is full.
+      const pool = ref.colour === 'COLOUR' ? 'coloured' : 'white';
 
       if (left === 0) {
         throw new AppError(
-          `Every piece of ${line.item_name} on order ${line.order_number} is already in a batch. ` +
-            'Regenerate the distribution.',
+          `Every ${pool} piece of ${line.item_name} on order ${line.order_number} is already ` +
+            'in a batch. Regenerate the distribution.',
           409
         );
       }
       if (asked > left) {
         throw new AppError(
-          `${line.item_name} on order ${line.order_number}: ${asked} piece(s) requested but only ` +
-            `${left} are left to batch. Regenerate the distribution.`,
+          `${line.item_name} on order ${line.order_number}: ${asked} ${pool} piece(s) requested ` +
+            `but only ${left} are left to batch. Regenerate the distribution.`,
           409
         );
       }
@@ -882,15 +1065,20 @@ async function confirmBatches(
        * pieces. The weight is the LINE's own per-piece weight — never a figure
        * the request sent — so a split cannot assert a lighter load than it is.
        */
-      const takes = [...perLine.entries()].map(([id, pieces]) => {
+      const takes = [...perLine.entries()].map(([key, pieces]) => {
+        const [id, rawColour] = key.split('|');
+        const colour = toClothColour(rawColour);
         const line = lines.get(id);
         const ordered = Math.max(1, Number(line.quantity || 0));
         const perPieceKg = Number(line.weight_kg) / ordered;
         return {
           line,
+          colour,
           pieces,
           weightKg: Math.round(pieces * perPieceKg * 1000) / 1000,
-          isPartial: pieces < ordered,
+          // Partial against the POOL, not the whole line: taking every white
+          // piece of a half-coloured line is a complete take of that pool.
+          isPartial: pieces < batchableOf(line, colour),
         };
       });
 
@@ -907,6 +1095,19 @@ async function confirmBatches(
       }
       const washingGroup = String(takes[0].line.washing_group) as WashingGroup;
 
+      const colours = new Set<string>(takes.map((t) => t.colour));
+      if (colours.size > 1) {
+        // COLOUR ISOLATION, for the same reason and at the same point as the
+        // washing-group check above: white and coloured cloth must not share
+        // a drum, and a crafted request is refused here even though the
+        // optimiser would never propose it.
+        throw new AppError(
+          'A batch cannot mix white and coloured cloth — they wash separately.',
+          400
+        );
+      }
+      const clothColour = takes[0].colour;
+
       const totalWeight =
         Math.round(takes.reduce((sum, t) => sum + t.weightKg, 0) * 1000) / 1000;
       if (totalWeight > capacity) {
@@ -920,13 +1121,14 @@ async function confirmBatches(
 
       const [insert]: any = await connection.execute(
         `INSERT INTO laundry_batches
-           (batch_number, machine_id, washing_group, capacity_kg, total_weight_kg,
-            item_count, status, created_by, confirmed_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, NOW())`,
+           (batch_number, machine_id, washing_group, cloth_colour, capacity_kg,
+            total_weight_kg, item_count, status, created_by, confirmed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'CONFIRMED', ?, NOW())`,
         [
           batchNumber,
           machine.id,
           washingGroup,
+          clothColour,
           capacity,
           totalWeight,
           takes.length,
@@ -939,8 +1141,9 @@ async function confirmBatches(
         const item = take.line;
         await connection.execute(
           `INSERT INTO batch_order_items
-             (batch_id, order_id, order_item_id, active_order_item_id, quantity, weight_kg)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+             (batch_id, order_id, order_item_id, active_order_item_id, cloth_colour,
+              quantity, weight_kg)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
           [
             batchId,
             item.order_id,
@@ -949,6 +1152,10 @@ async function confirmBatches(
             // a split line has one live row per drum it is in. What IS unique
             // is the piece, claimed just below.
             item.order_item_id,
+            // Which pool these pieces came from. The eligibility read nets
+            // against this, so without it a line's white and coloured halves
+            // would cancel each other out.
+            take.colour,
             take.pieces,
             take.weightKg,
           ]
@@ -1039,6 +1246,7 @@ async function confirmBatches(
         machine_name: machine.name,
         capacity_kg: capacity,
         washing_group: washingGroup,
+        cloth_colour: clothColour,
         total_weight_kg: totalWeight,
         item_count: takes.length,
         status: 'CONFIRMED',
@@ -1095,7 +1303,7 @@ async function confirmBatches(
  * =================================================================== */
 
 const BATCH_SELECT = `
-  SELECT b.id, b.batch_number, b.machine_id, b.washing_group, b.capacity_kg,
+  SELECT b.id, b.batch_number, b.machine_id, b.washing_group, b.cloth_colour, b.capacity_kg,
          b.total_weight_kg, b.item_count, b.status, b.created_by,
          b.confirmed_at, b.completed_at, b.created_at,
          m.code AS machine_code, m.name AS machine_name
@@ -1113,6 +1321,7 @@ function toBatch(row: any): BatchRecord {
     machine_name: row.machine_name,
     capacity_kg: capacity,
     washing_group: row.washing_group,
+    cloth_colour: toClothColour(row.cloth_colour),
     total_weight_kg: total,
     item_count: Number(row.item_count),
     status: row.status,
