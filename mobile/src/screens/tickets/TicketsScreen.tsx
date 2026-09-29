@@ -27,7 +27,9 @@ import businessDoorApi from '../../services/businessDoorApi';
  * raises), so the app never carries its own copy of that rule either.
  */
 
-const STATUS_TONE: Record<TicketStatus, { bg: string; fg: string }> = {
+/* Exported for the Super Admin Ticket Insight screen, so the two show a
+   status in the same colour. Export only -- nothing here changed. */
+export const STATUS_TONE: Record<TicketStatus, { bg: string; fg: string }> = {
   OPEN: { bg: '#FDECEC', fg: '#B42318' },
   IN_PROGRESS: { bg: '#FFF4E5', fg: '#8A5200' },
   WAITING_FOR_RESPONSE: { bg: '#EEF2FF', fg: '#3538CD' },

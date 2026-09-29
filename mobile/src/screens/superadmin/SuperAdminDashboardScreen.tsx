@@ -351,6 +351,18 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
           <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
         </TouchableOpacity>
 
+        {/* Ticket Insight: one day's tickets and where each stands. A read,
+            beside the other read-only admin entries -- the working queue
+            lives on the Tickets screen and is untouched. */}
+        <TouchableOpacity
+          style={[styles.wideAction, { marginBottom: SPACING.sm }]}
+          onPress={() => navigation.navigate('SuperAdminTicketInsight')}
+        >
+          <Ionicons name="pulse-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.wideActionText}>Ticket Insight</Text>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
+        </TouchableOpacity>
+
         {/* Price List: the customer list and the per-business lists, both
             behind one entry because they are one job. */}
         <TouchableOpacity

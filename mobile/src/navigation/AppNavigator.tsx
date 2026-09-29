@@ -243,6 +243,7 @@ import SuperAdminBusinessDetailsScreen from '../screens/superadmin/SuperAdminBus
 import SuperAdminManageBusinessesScreen from '../screens/superadmin/SuperAdminManageBusinessesScreen';
 import SuperAdminBusinessAccountScreen from '../screens/superadmin/SuperAdminBusinessAccountScreen';
 import SuperAdminDirectEntryScreen from '../screens/superadmin/SuperAdminDirectEntryScreen';
+import SuperAdminTicketInsightScreen from '../screens/superadmin/SuperAdminTicketInsightScreen';
 import SuperAdminEditBusinessScreen from '../screens/superadmin/SuperAdminEditBusinessScreen';
 /* SuperAdminCreateBusinessScreen and SuperAdminCreateRiderScreen are gone.
    A Super Admin no longer creates a business or a rider: a Manager raises a
@@ -745,6 +746,9 @@ function SuperAdminStack() {
       <Stack.Screen name="SuperAdminManageBusinesses" component={SuperAdminManageBusinessesScreen} />
       <Stack.Screen name="SuperAdminBusinessAccount" component={SuperAdminBusinessAccountScreen} />
       <Stack.Screen name="SuperAdminDirectEntry" component={SuperAdminDirectEntryScreen} />
+      {/* Ticket Insight: a read of one day's tickets. Registered HERE and
+          nowhere else, so the stack itself is what restricts it. */}
+      <Stack.Screen name="SuperAdminTicketInsight" component={SuperAdminTicketInsightScreen} />
       <Stack.Screen name="SuperAdminEditBusiness" component={SuperAdminEditBusinessScreen} />
       {/* Price List: the menu, then one screen per list. */}
       <Stack.Screen name="SuperAdminPriceList" component={SuperAdminPriceListScreen} />
