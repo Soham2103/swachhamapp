@@ -118,6 +118,24 @@ interface AppConfig {
   /** Overrides the From header; falls back to the company name and address. */
   SMTP_FROM: string;
 
+  // --- Resend (transactional email over HTTPS) ---
+  //
+  // PREFERRED OVER SMTP, and the reason is the host rather than the protocol.
+  // Railway blocks outbound SMTP, so a send to port 465 or 587 does not fail
+  // -- it hangs on the TCP connect until something upstream gives up. Resend
+  // is an ordinary HTTPS call to port 443, which is never blocked.
+  //
+  // Unset, the service falls back to SMTP exactly as before.
+  RESEND_API_KEY: string;
+  /**
+   * The From header Resend sends as, e.g. `Swachham <noreply@swachham.co.in>`.
+   *
+   * MUST BE ON A DOMAIN VERIFIED IN THE RESEND DASHBOARD. Resend rejects
+   * anything else outright, which is the one setup step that cannot be done
+   * from here. Falls back to SMTP_FROM, then to the company address.
+   */
+  RESEND_FROM: string;
+
   // --- Firebase Cloud Messaging (push notifications) ---
   //
   // Server-side only, and a genuine credential: the private key below signs
@@ -387,6 +405,8 @@ const config: AppConfig = {
   SMTP_USER: optionalEnv('SMTP_USER', ''),
   SMTP_PASSWORD: optionalEnv('SMTP_PASSWORD', ''),
   SMTP_FROM: optionalEnv('SMTP_FROM', ''),
+  RESEND_API_KEY: optionalEnv('RESEND_API_KEY', ''),
+  RESEND_FROM: optionalEnv('RESEND_FROM', ''),
   COMPANY_PHONE: optionalEnv('COMPANY_PHONE', '9684029990'),
   COMPANY_BANK_NAME: optionalEnv(
     'COMPANY_BANK_NAME',

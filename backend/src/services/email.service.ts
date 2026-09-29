@@ -29,18 +29,115 @@ export interface SendResult {
 
 let cached: Transporter | null = null;
 
-/** True when enough SMTP settings exist to attempt a send. */
-export function isEmailConfigured(): boolean {
-  return Boolean(config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASSWORD);
+/**
+ * HOW LONG A SEND MAY TAKE, AND WHY THERE IS A LIMIT AT ALL.
+ *
+ * There was none, and that is what turned a mail problem into a broken
+ * screen. Railway blocks outbound SMTP, so the TCP connect to port 465 never
+ * completed and never refused either -- nodemailer waited, the HTTP handler
+ * waited with it, and the app's own 15-second timeout fired first. The Super
+ * Admin saw "network error" on a password that HAD been changed, because the
+ * update commits before the mail is attempted.
+ *
+ * Ten seconds is inside that 15, so the request now always returns and says
+ * whether the mail went out, whatever the mail server does.
+ */
+const SEND_TIMEOUT_MS = 10_000;
+
+/** True when Resend is configured; it is preferred over SMTP. */
+export function isResendConfigured(): boolean {
+  return Boolean(config.RESEND_API_KEY);
 }
 
-/** Which settings are missing, for an operator-facing message. */
+/** True when enough settings exist, via either provider, to attempt a send. */
+export function isEmailConfigured(): boolean {
+  return (
+    isResendConfigured() ||
+    Boolean(config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASSWORD)
+  );
+}
+
+/**
+ * Which settings are missing, for an operator-facing message.
+ *
+ * EMPTY WHENEVER A SEND IS POSSIBLE. Either provider alone is enough, so
+ * naming the other one while mail is working would send an operator to fix
+ * something that is not broken.
+ */
 export function missingEmailSettings(): string[] {
-  const missing: string[] = [];
-  if (!config.SMTP_HOST) missing.push('SMTP_HOST');
+  if (isEmailConfigured()) return [];
+  // Nothing is configured: Resend first, since it is the one that works on
+  // a host with outbound SMTP blocked.
+  const missing: string[] = ['RESEND_API_KEY'];
+  if (!config.SMTP_HOST) missing.push('or SMTP_HOST');
   if (!config.SMTP_USER) missing.push('SMTP_USER');
   if (!config.SMTP_PASSWORD) missing.push('SMTP_PASSWORD');
   return missing;
+}
+
+/** The From header, whichever provider sends. */
+function fromHeader(): string {
+  return (
+    config.RESEND_FROM ||
+    config.SMTP_FROM ||
+    `${config.COMPANY_LEGAL_NAME} <${config.COMPANY_EMAIL}>`
+  );
+}
+
+/**
+ * Resend's HTTPS API, called directly rather than through their SDK.
+ *
+ * One POST with a bearer token is the whole integration, so a dependency
+ * would buy nothing and Railway deploys only `backend/`.
+ *
+ * ABORTED RATHER THAN LEFT OPEN. The bug this replaces was an unbounded
+ * wait, and swapping the protocol without bounding the new one would leave
+ * the same failure available on a slow network.
+ */
+async function sendViaResend(mail: MailInput): Promise<SendResult> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), SEND_TIMEOUT_MS);
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromHeader(),
+        to: [mail.to],
+        subject: mail.subject,
+        text: mail.text,
+        ...(mail.html ? { html: mail.html } : {}),
+      }),
+      signal: abort.signal,
+    });
+
+    const body: any = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      // Resend puts the reason in `message`; it names the domain when the
+      // From address is not verified, which is the likeliest setup mistake.
+      const reason = String(
+        body?.message || body?.error || `HTTP ${response.status}`
+      ).slice(0, 400);
+      logger.error(`[Email/Resend] failed to send "${mail.subject}" to ${mail.to}: ${reason}`);
+      return { sent: false, error: reason };
+    }
+
+    logger.info(`[Email/Resend] sent "${mail.subject}" to ${mail.to}`);
+    return { sent: true, messageId: body?.id ? String(body.id) : undefined };
+  } catch (error: any) {
+    const reason =
+      error?.name === 'AbortError'
+        ? `Resend did not respond within ${SEND_TIMEOUT_MS / 1000}s.`
+        : String(error?.message || 'Unknown Resend error').slice(0, 400);
+    logger.error(`[Email/Resend] failed to send "${mail.subject}" to ${mail.to}: ${reason}`);
+    return { sent: false, error: reason };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -59,6 +156,15 @@ function transport(): Transporter {
     auth: { user: config.SMTP_USER, pass: config.SMTP_PASSWORD },
     pool: true,
     maxConnections: 3,
+    /*
+     * ALL THREE, because they fail at different points and only the first
+     * was ever reached here. A blocked outbound port hangs the CONNECT, so
+     * connectionTimeout is the one that ends the bug; the other two stop the
+     * same wait happening a step later, at the greeting or mid-conversation.
+     */
+    connectionTimeout: SEND_TIMEOUT_MS,
+    greetingTimeout: SEND_TIMEOUT_MS,
+    socketTimeout: SEND_TIMEOUT_MS,
   });
   return cached;
 }
@@ -85,9 +191,13 @@ export async function send(mail: MailInput): Promise<SendResult> {
     return { sent: false, error };
   }
 
+  // Resend first when it is configured: it is an HTTPS call, which works on
+  // hosts that block outbound SMTP.
+  if (isResendConfigured()) return sendViaResend(mail);
+
   try {
     const info = await transport().sendMail({
-      from: config.SMTP_FROM || `${config.COMPANY_LEGAL_NAME} <${config.COMPANY_EMAIL}>`,
+      from: fromHeader(),
       to: mail.to,
       subject: mail.subject,
       text: mail.text,
