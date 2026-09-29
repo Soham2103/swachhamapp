@@ -175,7 +175,15 @@ export function gstReportFileName(period: ReportPeriod, extension: 'pdf' | 'xlsx
  * =================================================================== */
 
 export interface GstReportRow {
-  /** The customer as the invoice names them. */
+  /**
+   * The trading name the business is known by, e.g. CHIRA MEDOWS.
+   *
+   * Falls back to the legal name when a business has none recorded, so the
+   * column is never blank -- the same COALESCE the rest of the admin side
+   * uses to display a business.
+   */
+  establishment_name: string;
+  /** The customer as the invoice names them: the LEGAL name. */
   name: string;
   /** Their GSTIN, or null when the business has none recorded. */
   gst_number: string | null;
@@ -226,6 +234,64 @@ function stateKey(value: string | null | undefined): string {
 }
 
 /**
+ * ONE ROW PER INVOICE, KEEPING THE VERSION THAT WAS GENERATED LAST.
+ *
+ * Regenerating an invoice for a period that is not byte-identical leaves the
+ * earlier row in place, so the same document can exist several times over:
+ *
+ *   SWC/INV/0047/20260801-20260829/HOTEL   10,258.92   generated 29 Aug
+ *   SWC/INV/0047/20260801-20260831/HOTEL   22,914.42   generated 31 Aug
+ *   SWC/INV/0047/20260801-20260830/HOTEL   21,359.18   generated  1 Sep
+ *
+ * Counting all three would treat one August invoice as three and report
+ * 54,532.52 where 21,359.18 was issued.
+ *
+ * WHICH ONE IS LATEST IS DECIDED BY `last_generated_at`, NOT BY THE PERIOD
+ * OR THE NUMBER. That is the project's own revision metadata and the field
+ * `findInvoiceForPeriod` already orders by when it resolves "the same
+ * invoice", tie-broken by id exactly as that function does. Note what it
+ * means above: the version ending on the 30th is the current one, because
+ * it was generated AFTER the one ending on the 31st. Reading the dates in
+ * the invoice number would pick the other row and contradict the metadata.
+ *
+ * WHY THE LINEAGE IS KEYED ON `period_from` AND NOT ON PERIOD CONTAINMENT.
+ * `findInvoiceForPeriod` matches anything whose period falls INSIDE the one
+ * being generated, which is right for "is there already a row to update"
+ * but too greedy here: `SWCH/INV/4` covers 15-31 Aug for the same business
+ * and laundry type, sits inside 1-31 Aug, and is a separate invoice with
+ * its own number -- not a revision of the monthly one. Grouping on the
+ * period's START keeps revisions of one billing period together while
+ * leaving genuinely different periods alone.
+ *
+ * Applied before the segment filter, so B2B and B2C are deduplicated by the
+ * identical rule.
+ */
+function latestVersionsOnly(rows: any[]): any[] {
+  const latest = new Map<string, any>();
+  for (const row of rows) {
+    const key = [
+      String(row.business_id),
+      String(row.laundry_type ?? ''),
+      String(row.period_from).slice(0, 10),
+    ].join('|');
+
+    const held = latest.get(key);
+    if (!held) {
+      latest.set(key, row);
+      continue;
+    }
+    // Newer wins; an equal timestamp falls back to the higher id, which is
+    // the tie-break findInvoiceForPeriod uses.
+    const a = String(row.revised_at ?? '');
+    const b = String(held.revised_at ?? '');
+    if (a > b || (a === b && Number(row.id) > Number(held.id))) {
+      latest.set(key, row);
+    }
+  }
+  return Array.from(latest.values());
+}
+
+/**
  * Every issued invoice dated within the period, newest date last.
  *
  * ISSUED ONLY. A draft is not a document anyone has been given, so it is not
@@ -250,27 +316,44 @@ export async function buildGstReport(
    * ends just before the report window can still be DATED inside it. Reading
    * on period_to alone would miss exactly those.
    */
+  /*
+   * EVERY ISSUED INVOICE, NOT A WINDOW OF THEM.
+   *
+   * Superseded versions have to be discarded BEFORE the date filter, not
+   * after. A revision and the version it replaces can fall on different
+   * sides of the report's boundary, and filtering first would let the
+   * SUPERSEDED one through simply because the one that replaced it is dated
+   * outside the period -- a figure nobody issued, in a return.
+   *
+   * The table is small (fourteen rows at the time of writing, one per
+   * business per billing period) and every row is needed to establish which
+   * version is current, so it is read whole and narrowed in memory.
+   */
   const { rows } = await query<any>(
-    `SELECT i.invoice_number,
+    `SELECT i.id,
+            i.invoice_number,
+            i.business_id,
+            i.laundry_type,
+            CAST(i.period_from AS CHAR) AS period_from,
             CAST(i.period_to AS CHAR) AS period_to,
             i.total_amount,
             i.taxable_amount,
             i.tax_amount,
+            CAST(COALESCE(i.last_generated_at, i.generated_at) AS CHAR) AS revised_at,
             b.gst_number,
             b.state,
             b.registration_type,
-            COALESCE(NULLIF(TRIM(b.legal_name), ''), b.name) AS customer_name
+            COALESCE(NULLIF(TRIM(b.legal_name), ''), b.name) AS customer_name,
+            COALESCE(NULLIF(TRIM(b.establishment_name), ''),
+                     NULLIF(TRIM(b.legal_name), ''), b.name) AS establishment_name
        FROM business_invoices i
        JOIN businesses b ON b.id = i.business_id
-      WHERE i.status = 'ISSUED'
-        AND i.period_to BETWEEN DATE_SUB(?, INTERVAL 1 MONTH) AND DATE_ADD(?, INTERVAL 1 MONTH)
-      ORDER BY i.period_to ASC, i.invoice_number ASC`,
-    [period.from, period.to]
+      WHERE i.status = 'ISSUED'`
   );
 
   const out: GstReportRow[] = [];
 
-  for (const row of rows) {
+  for (const row of latestVersionsOnly(rows)) {
     const invoiceDate = invoiceDateFor(String(row.period_to).slice(0, 10));
     if (invoiceDate < period.from || invoiceDate > period.to) continue;
 
@@ -299,6 +382,7 @@ export async function buildGstReport(
     const half = money(tax / 2);
 
     out.push({
+      establishment_name: row.establishment_name,
       name: row.customer_name,
       gst_number: String(row.gst_number || '').trim() || null,
       invoice_number: row.invoice_number,

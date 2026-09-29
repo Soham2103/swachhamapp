@@ -331,7 +331,12 @@ export default function SuperAdminGstReportScreen() {
                 ) : (
                   report.rows.map((row) => (
                     <View key={`${row.invoice_number}-${row.invoice_date}`} style={sa.card}>
-                      <Text style={sa.cardTitle} numberOfLines={1}>{row.name}</Text>
+                      {/* Establishment leads, legal name beneath it --
+                          the same order the report's columns use. */}
+                      <Text style={sa.cardTitle} numberOfLines={1}>
+                        {row.establishment_name}
+                      </Text>
+                      <Text style={sa.cardMeta} numberOfLines={1}>{row.name}</Text>
                       <Text style={sa.cardMeta} numberOfLines={1}>
                         {row.gst_number || 'No GSTIN'}
                       </Text>

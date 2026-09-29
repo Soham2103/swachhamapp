@@ -51,7 +51,11 @@ interface Column {
  */
 function columnsFor(report: GstReport): Column[] {
   const cols: Column[] = [
-    { key: 'name', head: 'Name (Customer/Business)', width: 150, align: 'left',
+    // Establishment first: it is what the business is known and searched
+    // by, and the legal name is the formality beside it.
+    { key: 'establishment', head: 'Establishment Name', width: 120, align: 'left',
+      value: (r) => r.establishment_name },
+    { key: 'name', head: 'Name (Customer/Business)', width: 130, align: 'left',
       value: (r) => r.name },
     { key: 'gst', head: 'GST No.', width: 105, align: 'left',
       // A B2C customer has no GSTIN; an em dash is the answer, not a gap.
@@ -227,7 +231,7 @@ export function buildGstReportPdf(report: GstReport): Promise<Buffer> {
     pdf.fillColor(THEME.TEXT).font('Helvetica-Bold').fontSize(8);
     for (const col of cols) {
       let text = '';
-      if (col.key === 'name') text = `Total - ${report.totals.invoice_count} invoice(s)`;
+      if (col.key === 'establishment') text = `Total - ${report.totals.invoice_count} invoice(s)`;
       else if (col.key === 'total') text = inr(report.totals.total_invoice_value);
       else if (col.key === 'taxable') text = inr(report.totals.taxable_value);
       else if (col.key === 'cgst') text = inr(report.totals.cgst);
@@ -282,7 +286,7 @@ export function buildGstReportXlsx(report: GstReport): Buffer {
 
   const totalRow = cols.map((col) => {
     switch (col.key) {
-      case 'name': return `Total - ${report.totals.invoice_count} invoice(s)`;
+      case 'establishment': return `Total - ${report.totals.invoice_count} invoice(s)`;
       case 'total': return report.totals.total_invoice_value;
       case 'taxable': return report.totals.taxable_value;
       case 'cgst': return report.totals.cgst;

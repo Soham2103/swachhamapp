@@ -1144,6 +1144,9 @@ export interface GstReportQuery {
 }
 
 export interface GstReportRow {
+  /** The trading name, e.g. CHIRA MEDOWS. Never blank. */
+  establishment_name: string;
+  /** The LEGAL name. */
   name: string;
   gst_number: string | null;
   invoice_number: string;
