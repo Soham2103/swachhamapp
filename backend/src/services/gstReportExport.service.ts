@@ -40,7 +40,50 @@ interface Column {
   head: string;
   width: number;
   align: 'left' | 'right';
-  value: (row: GstReportRow) => string;
+  value: (row: any) => string;
+}
+
+/**
+ * B2C IS A CONSOLIDATED LINE, NOT A LIST.
+ *
+ * A return does not name unregistered customers, so the B2C reference
+ * layout is one summary row for the month rather than one row per invoice:
+ *
+ *   Total Count | Total Sale Value | Taxable Sale Value | CGST | SGST
+ *
+ * NOTHING NEW IS COMPUTED. Those five are the totals `gstReport.service`
+ * already sums for any segment -- the same figures the B2B footer prints --
+ * so the two reports cannot disagree about what a month came to.
+ */
+function b2cColumns(): Column[] {
+  return [
+    { key: 'count', head: 'Total Count', width: 90, align: 'right',
+      value: (t) => String(t.invoice_count) },
+    { key: 'total', head: 'Total Sale Value', width: 130, align: 'right',
+      value: (t) => inr(t.total_invoice_value) },
+    { key: 'taxable', head: 'Taxable Sale Value', width: 130, align: 'right',
+      value: (t) => inr(t.taxable_value) },
+    { key: 'cgst', head: 'CGST', width: 110, align: 'right',
+      value: (t) => inr(t.cgst) },
+    { key: 'sgst', head: 'SGST', width: 110, align: 'right',
+      value: (t) => inr(t.sgst) },
+  ];
+}
+
+/** True when this report is the consolidated one. */
+const isSummary = (report: GstReport) => report.segment === 'B2C';
+
+/**
+ * What the table draws: an invoice per row for B2B, one totals row for B2C.
+ *
+ * Returning the rows alongside the columns keeps ONE drawing routine for
+ * both layouts -- the PDF and the Excel below neither know nor care which
+ * shape they were handed.
+ */
+function tableFor(report: GstReport): { cols: Column[]; rows: any[] } {
+  return isSummary(report)
+    ? { cols: b2cColumns(), rows: [report.totals] }
+    : { cols: columnsFor(report), rows: report.rows };
 }
 
 /**
@@ -103,7 +146,7 @@ export function buildGstReportPdf(report: GstReport): Promise<Buffer> {
     pdf.on('pageAdded', () => drawPageWatermark(pdf));
     pdf.addPage();
 
-    const declared = columnsFor(report);
+    const { cols: declared, rows: bodyRows } = tableFor(report);
 
     /*
      * SCALED TO THE PAGE, not assumed to fit.
@@ -196,7 +239,7 @@ export function buildGstReportPdf(report: GstReport): Promise<Buffer> {
 
     const bottomLimit = pdf.page.height - MARGIN - ROW_H - 24;
 
-    report.rows.forEach((row, index) => {
+    bodyRows.forEach((row, index) => {
       if (y > bottomLimit) {
         pdf.addPage();
         y = MARGIN;
@@ -220,7 +263,10 @@ export function buildGstReportPdf(report: GstReport): Promise<Buffer> {
       y += ROW_H;
     });
 
-    /* ---- Total, on the band the other documents use ---- */
+    /* ---- Total, on the band the other documents use ----
+       Skipped for B2C: its single row already IS the total, and a band
+       restating it would read as twice the month's sales. */
+    if (!isSummary(report)) {
     if (y > bottomLimit) {
       pdf.addPage();
       y = MARGIN;
@@ -243,8 +289,9 @@ export function buildGstReportPdf(report: GstReport): Promise<Buffer> {
       x += col.width;
     }
     y += ROW_H + 10;
+    }
 
-    if (report.rows.length === 0) {
+    if (!isSummary(report) && report.rows.length === 0) {
       pdf.fillColor(THEME.MUTED).font('Helvetica').fontSize(9)
         .text(`No ${report.segment} invoices are dated within this period.`, left, y + 6);
     }
@@ -266,15 +313,23 @@ export function buildGstReportPdf(report: GstReport): Promise<Buffer> {
  * than a label. A reader can re-total the column and get the same figure.
  */
 export function buildGstReportXlsx(report: GstReport): Buffer {
-  const cols = columnsFor(report);
+  const { cols, rows: bodyRows } = tableFor(report);
 
   const header = cols.map((c) => c.head);
-  const body = report.rows.map((row) =>
+
+  /*
+   * NUMBERS, NOT FORMATTED TEXT. A spreadsheet is summed and filtered, so
+   * every money column is a real number and the rate a real percentage --
+   * a reader can re-total a column and get the figure back. The PDF prints
+   * inr() because a document is read rather than recalculated.
+   */
+  const body = bodyRows.map((row) =>
     cols.map((col) => {
       switch (col.key) {
-        case 'total': return row.total_invoice_value;
+        case 'count': return row.invoice_count;
+        case 'total': return isSummary(report) ? row.total_invoice_value : row.total_invoice_value;
         case 'taxable': return row.taxable_value;
-        case 'rate': return row.tax_rate / 100; // a real percentage
+        case 'rate': return row.tax_rate / 100;
         case 'cgst': return row.cgst;
         case 'sgst': return row.sgst;
         case 'igst': return row.igst;
@@ -303,7 +358,9 @@ export function buildGstReportXlsx(report: GstReport): Buffer {
     [],
     header,
     ...body,
-    totalRow,
+    // B2C's single row already IS the total; repeating it would read as
+    // twice the month's sales.
+    ...(isSummary(report) ? [] : [totalRow]),
   ]);
 
   sheet['!cols'] = cols.map((c) => ({ wch: Math.round(c.width / 5.5) }));

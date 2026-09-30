@@ -86,6 +86,27 @@ function financialYearOf(date: Date): number {
   return date.getMonth() + 1 >= 4 ? date.getFullYear() : date.getFullYear() - 1;
 }
 
+/**
+ * THE B2C COLUMNS, in the reference layout's order.
+ *
+ *   Total Count | Total Sale Value | Taxable Sale Value | CGST | SGST
+ *
+ * Fed from `report.totals`, which the server already sums for any segment.
+ * Nothing here computes a figure of its own.
+ */
+const B2C_COLUMNS: Array<{
+  key: string;
+  head: string;
+  flex: number;
+  value: (t: GstReport['totals']) => string;
+}> = [
+  { key: 'count', head: 'Total Count', flex: 0.8, value: (t) => String(t.invoice_count) },
+  { key: 'total', head: 'Total Sale Value', flex: 1.2, value: (t) => money(t.total_invoice_value) },
+  { key: 'taxable', head: 'Taxable Sale Value', flex: 1.2, value: (t) => money(t.taxable_value) },
+  { key: 'cgst', head: 'CGST', flex: 1, value: (t) => money(t.cgst) },
+  { key: 'sgst', head: 'SGST', flex: 1, value: (t) => money(t.sgst) },
+];
+
 const money = (n: number) =>
   `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -113,14 +134,22 @@ export default function SuperAdminGstReportScreen() {
    * each period is spoken about, so they are kept as separate pieces of
    * state rather than one year meaning two different things.
    */
+  /*
+   * B2C IS MONTHLY. Its reference layout carries a single Month box, and
+   * the four financial periods were specified for B2B, so choosing B2C
+   * fixes the period to a month rather than offering filters that layout
+   * has no place for. B2B keeps all four untouched.
+   */
+  const effectivePeriodType: GstPeriodType = segment === 'B2C' ? 'MONTHLY' : periodType;
+
   const queryFor = useCallback((): GstReportQuery => ({
     segment,
-    period_type: periodType,
-    year: periodType === 'MONTHLY' ? calendarYear : financialYear,
-    month: periodType === 'MONTHLY' ? month : undefined,
-    quarter: periodType === 'QUARTERLY' ? quarter : undefined,
-    half: periodType === 'HALF_YEARLY' ? half : undefined,
-  }), [segment, periodType, calendarYear, financialYear, month, quarter, half]);
+    period_type: effectivePeriodType,
+    year: effectivePeriodType === 'MONTHLY' ? calendarYear : financialYear,
+    month: effectivePeriodType === 'MONTHLY' ? month : undefined,
+    quarter: effectivePeriodType === 'QUARTERLY' ? quarter : undefined,
+    half: effectivePeriodType === 'HALF_YEARLY' ? half : undefined,
+  }), [segment, effectivePeriodType, calendarYear, financialYear, month, quarter, half]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -141,9 +170,9 @@ export default function SuperAdminGstReportScreen() {
 
   /** The years offered. Five back is enough to re-file a late return. */
   const years = useMemo(() => {
-    const base = periodType === 'MONTHLY' ? now.getFullYear() : financialYearOf(now);
+    const base = effectivePeriodType === 'MONTHLY' ? now.getFullYear() : financialYearOf(now);
     return Array.from({ length: 6 }, (_, i) => base - i);
-  }, [periodType, now]);
+  }, [effectivePeriodType, now]);
 
   const fileBase = report ? `GSTReport${report.period.fileLabel}` : 'GSTReport';
 
@@ -250,14 +279,16 @@ export default function SuperAdminGstReportScreen() {
         </Text>
 
         {/* ---- 2. WHICH PERIOD ---- */}
-        <Chips
-          label="PERIOD"
-          options={PERIOD_TYPES.map((p) => ({ value: p.key, label: p.label }))}
-          selected={periodType}
-          onSelect={(v: GstPeriodType) => setPeriodType(v)}
-        />
+        {segment === 'B2B' && (
+          <Chips
+            label="PERIOD"
+            options={PERIOD_TYPES.map((p) => ({ value: p.key, label: p.label }))}
+            selected={periodType}
+            onSelect={(v: GstPeriodType) => setPeriodType(v)}
+          />
+        )}
 
-        {periodType === 'MONTHLY' && (
+        {effectivePeriodType === 'MONTHLY' && (
           <>
             <Chips
               label="MONTH"
@@ -274,12 +305,12 @@ export default function SuperAdminGstReportScreen() {
           </>
         )}
 
-        {periodType !== 'MONTHLY' && (
+        {effectivePeriodType !== 'MONTHLY' && (
           <>
-            {periodType === 'QUARTERLY' && (
+            {effectivePeriodType === 'QUARTERLY' && (
               <Chips label="QUARTER" options={QUARTERS} selected={quarter} onSelect={setQuarter} />
             )}
-            {periodType === 'HALF_YEARLY' && (
+            {effectivePeriodType === 'HALF_YEARLY' && (
               <Chips label="HALF" options={HALVES} selected={half} onSelect={setHalf} />
             )}
             <Chips
@@ -310,6 +341,10 @@ export default function SuperAdminGstReportScreen() {
                   <Text style={sa.cardMeta}>
                     {report.period.from} to {report.period.to}
                   </Text>
+                  {/* The at-a-glance figures are the B2B reader's summary of a
+                      long list. For B2C the table below IS that summary, so
+                      showing both would print the same numbers twice. */}
+                  {report.segment === 'B2B' && (
                   <View style={local.figures}>
                     <Figure label="Invoices" value={String(report.totals.invoice_count)} />
                     <Figure label="Invoice value" value={money(report.totals.total_invoice_value)} />
@@ -322,9 +357,40 @@ export default function SuperAdminGstReportScreen() {
                       <Figure label="IGST" value={money(report.totals.igst)} />
                     )}
                   </View>
+                  )}
                 </View>
 
-                {report.rows.length === 0 ? (
+                {/* ---- B2C: ONE CONSOLIDATED ROW ----
+                    A return does not name unregistered customers, so the
+                    B2C layout is a single summary line for the month
+                    rather than a list. Every figure is the totals the
+                    service already sums, so this and the B2B footer cannot
+                    disagree about what a month came to. */}
+                {report.segment === 'B2C' ? (
+                  <View style={local.table}>
+                    <View style={local.tableHead}>
+                      {B2C_COLUMNS.map((c) => (
+                        <Text key={c.key} style={[local.th, { flex: c.flex }]} numberOfLines={2}>
+                          {c.head}
+                        </Text>
+                      ))}
+                    </View>
+                    <View style={local.tableRow}>
+                      {B2C_COLUMNS.map((c) => (
+                        <Text key={c.key} style={[local.td, { flex: c.flex }]} numberOfLines={1}>
+                          {c.value(report.totals)}
+                        </Text>
+                      ))}
+                    </View>
+                    {report.totals.invoice_count === 0 && (
+                      <Text style={[sa.cardMeta, { padding: SPACING.sm }]}>
+                        No B2C sales in {report.period.label}. Every business on
+                        file is registered, so B2C reads zero until an
+                        unregistered customer is invoiced.
+                      </Text>
+                    )}
+                  </View>
+                ) : report.rows.length === 0 ? (
                   <Text style={[sa.empty, { marginTop: SPACING.md }]}>
                     No {report.segment} invoices are dated within this period.
                   </Text>
@@ -422,6 +488,34 @@ const local = StyleSheet.create({
     color: COLORS.TextSecondary,
   },
   chipTextOn: { color: COLORS.Surface },
+  table: {
+    marginTop: SPACING.md,
+    borderWidth: 1,
+    borderColor: COLORS.Border,
+    borderRadius: BORDER_RADIUS.sm,
+    overflow: 'hidden',
+    backgroundColor: COLORS.Surface,
+  },
+  tableHead: { flexDirection: 'row', backgroundColor: COLORS.Primary },
+  th: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: 10,
+    fontWeight: '800',
+    color: COLORS.Surface,
+    paddingHorizontal: 6,
+    paddingVertical: 8,
+    textAlign: 'right',
+  },
+  tableRow: { flexDirection: 'row', backgroundColor: COLORS.Background },
+  td: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '800',
+    color: COLORS.TextPrimary,
+    paddingHorizontal: 6,
+    paddingVertical: 12,
+    textAlign: 'right',
+  },
   summary: { marginTop: SPACING.md, gap: 2 },
   periodLabel: {
     fontFamily: TYPOGRAPHY.fontFamily,
