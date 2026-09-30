@@ -176,7 +176,7 @@ export async function buildItemQuantityReport(
    */
   const rowsResult = await query<any>(
     `SELECT oi.service_name AS item_name,
-            DATE_FORMAT(DATE(CONVERT_TZ(o.created_at, '+00:00', ?)), '%Y-%m-%d') AS order_date,
+            DATE_FORMAT(DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)), '%Y-%m-%d') AS order_date,
             SUM(oi.quantity) AS quantity,
             SUM(COALESCE(oi.original_quantity, oi.quantity)) AS ordered_quantity,
             SUM(COALESCE(oi.defective_quantity, 0)) AS defective_quantity,
@@ -190,7 +190,7 @@ export async function buildItemQuantityReport(
        JOIN business_users bu ON bu.id = o.business_user_id
       WHERE bu.business_id = ?
         AND o.status <> 'CANCELLED'
-        AND DATE(CONVERT_TZ(o.created_at, '+00:00', ?)) BETWEEN ? AND ?
+        AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) BETWEEN ? AND ?
         ${laundryType ? 'AND o.laundry_type = ? AND oi.laundry_type = ?' : ''}
       GROUP BY oi.service_name, order_date
       ORDER BY oi.service_name ASC, order_date ASC`,
@@ -224,7 +224,7 @@ export async function buildItemQuantityReport(
        JOIN business_users bu ON bu.id = o.business_user_id
       WHERE bu.business_id = ?
         AND o.status <> 'CANCELLED'
-        AND DATE(CONVERT_TZ(o.created_at, '+00:00', ?)) BETWEEN ? AND ?
+        AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) BETWEEN ? AND ?
         ${laundryType ? 'AND o.laundry_type = ?' : ''}`,
     laundryType
       ? [businessId, config.BUSINESS_TZ_OFFSET, from, to, laundryType]
@@ -282,13 +282,13 @@ export async function buildItemQuantityReport(
   const amountTotal = money(rows.reduce((sum, row) => sum + row.amount, 0));
 
   const ordersPerDateResult = await query<{ order_date: string; order_number: string }>(
-    `SELECT DATE_FORMAT(DATE(CONVERT_TZ(o.created_at, '+00:00', ?)), '%Y-%m-%d') AS order_date,
+    `SELECT DATE_FORMAT(DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)), '%Y-%m-%d') AS order_date,
             o.order_number
        FROM orders o
        JOIN business_users bu ON bu.id = o.business_user_id
       WHERE bu.business_id = ?
         AND o.status <> 'CANCELLED'
-        AND DATE(CONVERT_TZ(o.created_at, '+00:00', ?)) BETWEEN ? AND ?
+        AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) BETWEEN ? AND ?
         ${laundryType ? 'AND o.laundry_type = ?' : ''}
       ORDER BY o.created_at ASC`,
     laundryType
