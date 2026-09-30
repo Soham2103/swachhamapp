@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, ActivityIndicator, RefreshControl,
   TextInput, Alert, Modal, Platform,
@@ -311,13 +311,25 @@ function MonthStrip({
   selected,
   onSelect,
   noun,
+  alwaysShow = false,
 }: {
   months: string[];
   selected: string | null;
   onSelect: (key: string | null) => void;
   noun: string;
+  /**
+   * Keep the strip on screen even when the data spans a single month.
+   *
+   * Off by default, because a strip offering one choice is furniture. The
+   * Invoice tab turns it on: its months are narrowed by the Hotel/Guest
+   * step above, so a business with a few invoices very often has exactly
+   * one month per type -- and a month filter that vanishes the moment a
+   * type is chosen reads as broken rather than as tidy.
+   */
+  alwaysShow?: boolean;
 }) {
-  if (months.length <= 1) return null;
+  if (months.length === 0) return null;
+  if (months.length <= 1 && !alwaysShow) return null;
   return (
     <ScrollView
       horizontal
@@ -977,19 +989,41 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
    * happened to be generated: an August invoice raised on 2 September is
    * August's, which is how anyone looking for it will think of it.
    */
-  const invoiceMonths = useMemo(
-    () => monthsPresent(invoices, (i) => i.period_from),
-    [invoices]
+  /*
+   * THE TYPE IS APPLIED FIRST, and the months are taken from what it leaves.
+   *
+   * Hotel and Guest are billed separately and rarely over the same periods,
+   * so months drawn from ALL invoices would offer a Guest-only month while
+   * Hotel is selected -- a chip that leads to an empty list. Narrowing in
+   * the order the screen asks the questions means every month offered has
+   * an invoice behind it for the business and type actually chosen.
+   */
+  const byType = useMemo(
+    () => (invoiceFilter ? invoices.filter((i) => i.laundry_type === invoiceFilter) : invoices),
+    [invoices, invoiceFilter]
   );
 
-  const shownInvoices = useMemo(() => {
-    const byType = invoiceFilter
-      ? invoices.filter((i) => i.laundry_type === invoiceFilter)
-      : invoices;
-    return invoiceMonth
+  const invoiceMonths = useMemo(
+    () => monthsPresent(byType, (i) => i.period_from),
+    [byType]
+  );
+
+  /*
+   * A month that the new type does not have is dropped rather than left
+   * selected. Switching Hotel to Guest would otherwise keep filtering on a
+   * month Guest has no invoice in, and the list would go empty with the
+   * reason sitting in a chip that is no longer on screen.
+   */
+  useEffect(() => {
+    if (invoiceMonth && !invoiceMonths.includes(invoiceMonth)) setInvoiceMonth(null);
+  }, [invoiceMonths, invoiceMonth]);
+
+  const shownInvoices = useMemo(
+    () => (invoiceMonth
       ? byType.filter((i) => monthKeyOf(i.period_from) === invoiceMonth)
-      : byType;
-  }, [invoices, invoiceFilter, invoiceMonth]);
+      : byType),
+    [byType, invoiceMonth]
+  );
 
 
   /**
@@ -1140,16 +1174,6 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
         <Text style={sa.addEntryText}>Generate Invoice</Text>
       </TouchableOpacity>
 
-      {/* Month first, then Hotel / Guest. The two narrow the same list
-          independently, so a month and a type combine. An invoice's month is
-          the period it covers, not the day it was generated. */}
-      <MonthStrip
-        months={invoiceMonths}
-        selected={invoiceMonth}
-        onSelect={setInvoiceMonth}
-        noun="invoice"
-      />
-
       {/* Hotel / Guest, narrowing the list below to one invoice type. The
           invoices, their cards and their PDF are untouched — this only
           decides which of them are listed. Tapping the selected one clears
@@ -1176,6 +1200,18 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
           );
         })}
       </View>
+
+      {/* THEN the month, because it narrows what the type left.
+          An invoice's month is the period it COVERS, not the day it was
+          generated: an August invoice raised on 2 September is August's,
+          which is how anyone looking for it will think of it. */}
+      <MonthStrip
+        months={invoiceMonths}
+        selected={invoiceMonth}
+        onSelect={setInvoiceMonth}
+        noun="invoice"
+        alwaysShow
+      />
 
       {invoices.length === 0 ? (
         <Text style={[sa.empty, { marginTop: SPACING.md }]}>
