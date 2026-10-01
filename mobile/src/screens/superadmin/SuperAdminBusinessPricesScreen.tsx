@@ -74,7 +74,14 @@ export default function SuperAdminBusinessPricesScreen({ navigation, route }: an
   const [businessId, setBusinessId] = useState<string | null>(route?.params?.businessId ?? null);
   const [picking, setPicking] = useState(false);
   /** Which rate the table is showing. Every row below belongs to this type. */
-  const [laundryType, setLaundryType] = useState<LaundryTypeValue>('hotel');
+  /*
+   * The rate the caller asked for, when there is one. Entry by Admin sends
+   * the type it is entering at, so + Add New Item lands on the list the
+   * operator needs rather than on Hotel regardless.
+   */
+  const [laundryType, setLaundryType] = useState<LaundryTypeValue>(
+    route?.params?.laundryType === 'guest' ? 'guest' : 'hotel'
+  );
   /** Open when "+ Add New Entry" was pressed rather than a row's edit icon. */
   const [addingNew, setAddingNew] = useState(false);
 

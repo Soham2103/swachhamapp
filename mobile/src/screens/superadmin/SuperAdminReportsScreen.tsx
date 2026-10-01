@@ -45,6 +45,17 @@ export default function SuperAdminReportsScreen({ navigation }: any) {
           subtitle="What each establishment still owes"
           onPress={() => navigation.navigate('SuperAdminOutstandingReport')}
         />
+
+        {/* GST REPORT: the issued invoices for a financial period, B2B and
+            B2C. A report in its own right, so it sits beside the other two
+            rather than inside either. Moved here from the dashboard, which
+            is where it was first put. */}
+        <ReportCard
+          icon="receipt-outline"
+          title="GST REPORT"
+          subtitle="B2B and B2C, by month, quarter, half-year or financial year"
+          onPress={() => navigation.navigate('SuperAdminGstReport')}
+        />
       </ScrollView>
     </SafeAreaView>
   );

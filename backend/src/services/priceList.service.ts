@@ -2009,6 +2009,58 @@ async function resolveItemCategory(input: CatalogueItemInput): Promise<{
 }
 
 /**
+ * THE TWO UNITS AN ITEM MAY BE SOLD IN.
+ *
+ * `services.unit` is free text and already holds four spellings of
+ * essentially one idea -- Nos, Piece, per piece, Service -- because nothing
+ * ever constrained it. The Unit setting offers these two and writes only
+ * these two; the legacy spellings are LEFT ALONE on items nobody re-sets,
+ * because rewriting 175 rows is a data change nobody asked for and would
+ * restate items that are priced and working.
+ */
+export const ITEM_UNITS = ['Nos', 'Kg'] as const;
+export type ItemUnit = (typeof ITEM_UNITS)[number];
+
+/** Accepts either casing, so 'kg' from a form is not a 400. */
+export function parseItemUnit(value: unknown): ItemUnit {
+  const raw = String(value ?? '').trim().toLowerCase();
+  const match = ITEM_UNITS.find((u) => u.toLowerCase() === raw);
+  if (!match) {
+    throw new AppError(`Unit must be one of: ${ITEM_UNITS.join(', ')}.`, 400);
+  }
+  return match;
+}
+
+/**
+ * Sets one catalogue item's unit.
+ *
+ * THE UNIT IS THE ITEM'S, NOT THE BUSINESS'S. It lives on `services`, so a
+ * change here applies wherever that item is priced. That is the right scope
+ * for it -- a bath towel is counted in Nos for every hotel -- and it is why
+ * this is not written to `business_price_list`.
+ *
+ * ORDERS ALREADY PLACED ARE UNAFFECTED: `order_items.unit` is snapshot at
+ * order time, so changing the catalogue never restates a past order.
+ */
+export async function setCatalogueItemUnit(
+  itemId: unknown,
+  unitInput: unknown
+): Promise<{ id: string; name: string; unit: ItemUnit }> {
+  const id = String(itemId ?? '').trim();
+  if (!/^\d+$/.test(id)) throw new AppError('A valid item is required.', 400);
+  const unit = parseItemUnit(unitInput);
+
+  const existing = await query<{ id: string; name: string }>(
+    `SELECT id, name FROM services WHERE id = ? AND kind = 'ITEM'`,
+    [id]
+  );
+  if (existing.rows.length === 0) throw new AppError('That item does not exist.', 404);
+
+  await query(`UPDATE services SET unit = ?, updated_at = NOW() WHERE id = ?`, [unit, id]);
+  return { id, name: existing.rows[0].name, unit };
+}
+
+/**
  * Creates a catalogue item under a Category -> Sub-category, and nothing else.
  *
  * This is the ONE place an item is created for the price lists, so the

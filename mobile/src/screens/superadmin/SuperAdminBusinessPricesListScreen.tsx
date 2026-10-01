@@ -5,7 +5,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, SPACING } from '../../constants/theme';
+import { COLORS, SPACING, BORDER_RADIUS, TYPOGRAPHY } from '../../constants/theme';
 import { sa } from './styles';
 import superAdminApi, { BusinessPrice, LaundryTypeValue } from '../../services/superAdminApi';
 import { ActionButton } from './SuperAdminCustomerPricesScreen';
@@ -33,6 +33,69 @@ const FILTER_TITLE: Record<Filter, string> = {
   set: 'Priced items',
   unset: 'Items not set',
 };
+
+/** The two units an item may be counted in. */
+const UNITS: Array<'Nos' | 'Kg'> = ['Nos', 'Kg'];
+
+/**
+ * Nos / Kg for one item, with whatever it is set to now.
+ *
+ * A legacy value -- Piece, per piece, Service -- is SHOWN rather than
+ * rewritten, so an item nobody re-sets keeps what it has and the operator
+ * can see what that is before changing it.
+ */
+function UnitSetting({
+  itemId, unit, busy, onSet,
+}: {
+  itemId: string;
+  unit: string;
+  busy: boolean;
+  onSet: (unit: 'Nos' | 'Kg') => void;
+}) {
+  const current = String(unit || '').trim();
+  const isStandard = UNITS.some((u) => u.toLowerCase() === current.toLowerCase());
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, marginTop: 4 }}>
+      <Text style={sa.tdMuted}>Unit:</Text>
+      {UNITS.map((u) => {
+        const on = current.toLowerCase() === u.toLowerCase();
+        return (
+          <TouchableOpacity
+            key={u}
+            disabled={busy || on}
+            onPress={() => onSet(u)}
+            style={{
+              paddingHorizontal: SPACING.sm,
+              paddingVertical: 3,
+              borderRadius: BORDER_RADIUS.full,
+              borderWidth: 1.5,
+              borderColor: on ? COLORS.PrimaryDark : COLORS.Border,
+              backgroundColor: on ? COLORS.Primary : COLORS.Surface,
+              opacity: busy ? 0.5 : 1,
+            }}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: on, disabled: busy }}
+            accessibilityLabel={`Count this item in ${u}`}
+          >
+            <Text style={{
+              fontFamily: TYPOGRAPHY.fontFamily,
+              fontSize: 11,
+              fontWeight: '800',
+              color: on ? COLORS.Surface : COLORS.TextSecondary,
+            }}>
+              {u}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
+      {/* Only when it is something else, so the common case stays quiet. */}
+      {!isStandard && current ? (
+        <Text style={[sa.tdMuted, { fontSize: 10 }]}>currently {current}</Text>
+      ) : null}
+      {busy ? <ActivityIndicator size="small" color={COLORS.Primary} /> : null}
+    </View>
+  );
+}
 
 const money = (value: number | null) =>
   value === null || value === undefined ? '—' : `₹${Number(value).toFixed(2)}`;
@@ -69,6 +132,29 @@ export default function SuperAdminBusinessPricesListScreen({ navigation, route }
   const [error, setError] = useState('');
 
   const [editing, setEditing] = useState<BusinessPrice | null>(null);
+
+  /** The item whose unit is being saved, so only its row shows a spinner. */
+  const [unitBusyId, setUnitBusyId] = useState<string | null>(null);
+
+  /**
+   * Sets an item's unit and re-reads the list.
+   *
+   * Re-read rather than patched locally: the same item can appear on this
+   * page more than once -- one row per priced service -- and the unit is the
+   * item's, so every one of them has to move together.
+   */
+  const setUnit = async (itemId: string, unit: 'Nos' | 'Kg') => {
+    if (unitBusyId) return;
+    setUnitBusyId(itemId);
+    try {
+      await superAdminApi.setItemUnit(itemId, unit);
+      await loadPrices();
+    } catch (e: any) {
+      Alert.alert('Unit', e?.response?.data?.message || e.message || 'Could not set the unit.');
+    } finally {
+      setUnitBusyId(null);
+    }
+  };
 
   const loadPrices = useCallback(async () => {
     if (!businessId) return;
@@ -373,6 +459,25 @@ export default function SuperAdminBusinessPricesListScreen({ navigation, route }
                               </Text>
                             ) : null}
                           </View>
+
+                          {/* ---- HOW THE ITEM IS COUNTED ----
+                              The unit belongs to the ITEM, not to one
+                              business's list -- a bath towel is Nos for
+                              every hotel -- so setting it here changes the
+                              catalogue row. Orders already placed keep the
+                              unit they were taken with.
+
+                              An item whose unit is neither of these (the
+                              catalogue holds Piece, per piece and Service
+                              from before anything constrained it) shows its
+                              current value beside the two buttons rather
+                              than being silently rewritten. */}
+                          <UnitSetting
+                            itemId={group.head.item_id}
+                            unit={group.head.unit}
+                            busy={unitBusyId === group.head.item_id}
+                            onSet={(u) => setUnit(group.head.item_id, u)}
+                          />
 
                           {/* ---- ONE LINE PER SERVICE ----
                               Each is set independently: the price shown is

@@ -15,6 +15,7 @@ import {
   listServiceTypes,
   listLaundryTypes,
   createCatalogueItem,
+  setCatalogueItemUnit,
   createItemWithCustomerPrice,
 } from '../services/priceList.service';
 import {
@@ -135,6 +136,23 @@ router.post('/items', async (req: Request, res: Response, next: NextFunction) =>
   try {
     const item = await createCatalogueItem(req.body ?? {});
     sendSuccess(res, item, 'Item created successfully', 201);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * PATCH /api/super-admin/prices/items/:id/unit   { unit: 'Nos' | 'Kg' }
+ *
+ * Sets how an item is counted. The unit is the ITEM's, held on the
+ * catalogue row, so it applies wherever that item is priced -- a bath towel
+ * is counted in Nos for every hotel. Orders already placed are unaffected:
+ * `order_items.unit` is snapshot when the order is taken.
+ */
+router.patch('/items/:id/unit', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const item = await setCatalogueItemUnit(req.params.id, req.body?.unit);
+    sendSuccess(res, item, `Unit set to ${item.unit}.`);
   } catch (error) {
     next(error);
   }

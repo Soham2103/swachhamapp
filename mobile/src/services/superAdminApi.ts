@@ -1756,6 +1756,18 @@ const superAdminApi = {
     return res.data.data;
   },
 
+  /**
+   * HOW AN ITEM IS COUNTED: Nos or Kg.
+   *
+   * The unit belongs to the ITEM, not to one business's price list -- a
+   * bath towel is counted in Nos for every hotel -- so this writes the
+   * catalogue row and the change is visible wherever the item is priced.
+   * Orders already placed keep the unit they were taken with.
+   */
+  setItemUnit: async (itemId: string, unit: 'Nos' | 'Kg'): Promise<void> => {
+    await apiClient.patch(`/api/super-admin/prices/items/${itemId}/unit`, { unit });
+  },
+
   createBusinessPrice: async (
     businessId: string,
     payload: {

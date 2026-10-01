@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useNavigation, useFocusEffect } from '@react-navigation/native';
 
 import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS } from '../../constants/theme';
 import superAdminApi, {
@@ -71,6 +71,49 @@ interface EntryItem {
   services: Array<{ service_id: string; service_name: string; price: number }>;
 }
 
+/**
+ * "+ Add New Item", shown when the item wanted is not on the list.
+ *
+ * An item with no price for this business does not appear at all, so
+ * without this there is nothing to tap and nothing explaining why. Styled
+ * as a secondary action: it leaves the screen, and the common case is
+ * entering an order rather than fixing the catalogue.
+ */
+function AddNewItemButton({ onPress }: { onPress: () => void }) {
+  return (
+    <TouchableOpacity
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 8,
+        minHeight: 44,
+        marginTop: SPACING.sm,
+        paddingHorizontal: SPACING.md,
+        borderRadius: BORDER_RADIUS.sm,
+        borderWidth: 1.5,
+        borderStyle: 'dashed',
+        borderColor: COLORS.Primary,
+        backgroundColor: COLORS.Surface,
+      }}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel="Add a new item or price for this business"
+      accessibilityHint="Opens this business's price list. The entry already typed is kept."
+    >
+      <Ionicons name="add-circle-outline" size={18} color={COLORS.Primary} />
+      <Text style={{
+        fontFamily: TYPOGRAPHY.fontFamily,
+        fontSize: TYPOGRAPHY.sizes.sm,
+        fontWeight: '700',
+        color: COLORS.Primary,
+      }}>
+        Add New Item
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
 /** Half-hourly through the working day, as `HH:MM`. */
 const TIME_OPTIONS: string[] = Array.from({ length: 33 }, (_, i) => {
   const minutes = 6 * 60 + i * 30; // 06:00 to 22:00
@@ -119,15 +162,26 @@ export default function SuperAdminDirectEntryScreen() {
    * typed against a rate that no longer applies is not a quantity we should
    * keep.
    */
-  const loadItems = useCallback(async () => {
+  const loadItems = useCallback(async (preserveEntries = false) => {
     if (!businessId) {
       setItems([]);
       return;
     }
     setLoadingItems(true);
     setError('');
-    setQuantities({});
-    setChosenService({});
+    /*
+     * A FRESH LOAD CLEARS THE ENTRY; A REFRESH DOES NOT.
+     *
+     * Changing the business or the laundry type makes every typed quantity
+     * meaningless -- they belong to a different price list -- so those
+     * still start clean. Coming back from Price List Settings is the other
+     * case: the operator went to add ONE missing item and expects the rest
+     * of their entry to still be there.
+     */
+    if (!preserveEntries) {
+      setQuantities({});
+      setChosenService({});
+    }
     try {
       const rows: BusinessPrice[] = await superAdminApi.getBusinessPrices(businessId, laundryType);
 
@@ -164,7 +218,32 @@ export default function SuperAdminDirectEntryScreen() {
       list.forEach((item) => {
         if (item.services.length === 1) preset[item.item_id] = item.services[0].service_id;
       });
-      setChosenService(preset);
+
+      if (preserveEntries) {
+        /*
+         * MERGE, DO NOT REPLACE. A choice the operator made wins over the
+         * preset; an item that is no longer priced loses its entry, because
+         * a quantity against an item the order can no longer contain would
+         * be submitted as nothing or refused.
+         */
+        const live = new Set(list.map((item) => item.item_id));
+        setChosenService((prev) => {
+          const next = { ...preset };
+          Object.entries(prev).forEach(([id, serviceId]) => {
+            if (live.has(id)) next[id] = serviceId;
+          });
+          return next;
+        });
+        setQuantities((prev) => {
+          const next: Record<string, string> = {};
+          Object.entries(prev).forEach(([id, qty]) => {
+            if (live.has(id)) next[id] = qty;
+          });
+          return next;
+        });
+      } else {
+        setChosenService(preset);
+      }
     } catch (e: any) {
       setError(extractErrorMessage(e, 'Could not load this business’s items.'));
       setItems([]);
@@ -176,6 +255,41 @@ export default function SuperAdminDirectEntryScreen() {
   useEffect(() => {
     loadItems();
   }, [loadItems]);
+
+  /**
+   * COMING BACK FROM PRICE LIST SETTINGS PICKS UP THE NEW ITEM.
+   *
+   * The screen stays mounted while Price List Settings is pushed over it,
+   * so nothing is lost on its own -- but nothing is gained either, and the
+   * item the operator just went and priced would not appear until they
+   * changed business and back. This re-reads on return and PRESERVES the
+   * entry, which is the whole point of going there mid-order.
+   *
+   * The first focus is skipped: the effect above has already loaded, and
+   * re-reading immediately would be a second identical request.
+   */
+  /**
+   * Opens THIS business's price list, at the rate being entered.
+   *
+   * Both are passed so the operator lands on the list they need rather than
+   * on the business picker; the screen already reads `businessId` from its
+   * route params and now reads the laundry type the same way.
+   */
+  const openPriceList = useCallback(() => {
+    if (!businessId) return;
+    navigation.navigate('SuperAdminBusinessPrices', { businessId, laundryType });
+  }, [navigation, businessId, laundryType]);
+
+  const firstFocus = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (firstFocus.current) {
+        firstFocus.current = false;
+        return;
+      }
+      if (businessId) void loadItems(true);
+    }, [businessId, loadItems])
+  );
 
   /** Digits only, so a quantity cannot arrive as "2a" or "-3". */
   const handleQuantity = (itemId: string, text: string) => {
@@ -398,13 +512,24 @@ export default function SuperAdminDirectEntryScreen() {
         ) : !businessId ? (
           <Text style={styles.hint}>Select a business to see its items.</Text>
         ) : items.length === 0 ? (
-          <Text style={styles.hint}>
-            This business has no priced items at the {laundryType === 'hotel' ? 'Hotel' : 'Guest'} rate.
-            Set prices before entering an order.
-          </Text>
+          <>
+            <Text style={styles.hint}>
+              This business has no priced items at the {laundryType === 'hotel' ? 'Hotel' : 'Guest'} rate.
+              Set prices before entering an order.
+            </Text>
+            <AddNewItemButton onPress={openPriceList} />
+          </>
         ) : (
           <>
-            <Text style={styles.sectionTitle}>Items ({items.length})</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.sm }}>
+              <Text style={[styles.sectionTitle, { flex: 1 }]}>Items ({items.length})</Text>
+            </View>
+            {/* ---- WHEN THE ITEM WANTED IS NOT ON THE LIST ----
+                An item with no price for this business does not appear
+                above at all, so there is nothing to tap and nothing saying
+                why. This opens that business's own price list, and the
+                entry already typed survives the trip. */}
+            <AddNewItemButton onPress={openPriceList} />
             {items.map((item) => {
               const single = item.services.length === 1;
               const chosen = chosenService[item.item_id];
