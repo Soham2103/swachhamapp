@@ -192,8 +192,11 @@ router.get(
                 -- the date the billing period is decided on. Taken here, from
                 -- the same CONVERT_TZ the invoice builder uses, so an order
                 -- near midnight cannot land in one period on this screen and
-                -- another on the invoice.
-                DATE_FORMAT(DATE(CONVERT_TZ(o.created_at, '+00:00', ?)), '%Y-%m-%d') AS order_date,
+                -- another on the invoice. Converted FROM the session's zone
+                -- because created_at is a TIMESTAMP and is handed back in it
+                -- already; reading it as UTC moved every evening order to the
+                -- next day. See the note in gstInvoice.service.
+                DATE_FORMAT(DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)), '%Y-%m-%d') AS order_date,
                 (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
                 (SELECT COALESCE(SUM(oi.quantity), 0) FROM order_items oi
                   WHERE oi.order_id = o.id) AS total_quantity
