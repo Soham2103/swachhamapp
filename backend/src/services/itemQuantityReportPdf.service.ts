@@ -52,12 +52,22 @@ const MARGIN = 20;
  */
 const ITEM_W_MAX = 148;
 /**
- * The floor is deliberately tight. It applies only to the longest periods,
- * where the choice is between an ellipsised item name and a second page —
- * and `itemBonus` hands every unused point straight back, so a week's report
- * still gets the full width.
+ * The floor, sized so a real item name fits rather than ellipsises.
+ *
+ * IT WAS 82, AND THAT CUT NAMES OFF. The floor applies on the longest
+ * periods, which is exactly when a report is hardest to read, and 82 less
+ * the 12pt of cell padding leaves 70pt of text. Measured against the
+ * catalogue actually in use -- 63 distinct names at the 8.5pt the rows are
+ * drawn in -- that truncated 8 of them, including "Restaurant Full-Length
+ * Curtain" at 116.5pt and "Housekeeping Uniform Set" at 101.4pt.
+ *
+ * 130 clears the widest of them with padding to spare: 0 of the 63 are cut.
+ * The width comes out of the date columns, where it is spread across every
+ * date and so costs each one very little -- and `itemBonus` still hands
+ * back every unused point, so a short period is unaffected and still gets
+ * the full `ITEM_W_FILL`.
  */
-const ITEM_W_MIN = 82;
+const ITEM_W_MIN = 130;
 
 /**
  * A date column, at its widest and its narrowest.

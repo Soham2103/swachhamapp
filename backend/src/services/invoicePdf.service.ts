@@ -465,10 +465,12 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
      * margin now and takes the full width, and the row's top comes from the
      * terms block directly rather than from a QR that no longer sets it.
      *
-     * The UPI ID is still printed as TEXT in the bank lines below. It used to
-     * be the fallback for a code that would not scan and is now the only UPI
-     * instruction on the invoice, so removing it as well would take UPI off
-     * the document altogether -- which is not what was asked for.
+     * THE UPI ID HAS NOW GONE TOO, by request. The QR was removed first and
+     * the typed VPA was kept as its fallback; with both gone the invoice
+     * carries no UPI instruction at all and payment is by the bank details
+     * below. The condition on this block drops `upi_payment.available` with
+     * it -- a supplier with a VPA and no bank account would otherwise print
+     * an empty "Pay To:" heading.
      */
     const termsBottom = doc.y;
     const payToTop = termsBottom + 10;
@@ -476,7 +478,7 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
     const payToLeft = left;
     const bankWidth = right - payToLeft;
 
-    if (invoice.supplier.bank_account || invoice.upi_payment.available) {
+    if (invoice.supplier.bank_account) {
       doc.fillColor(BLUE).font('Helvetica-Bold').fontSize(8.5).text('Pay To:', payToLeft, payToTop);
 
       doc.fillColor(TEXT).font('Helvetica').fontSize(8.5);
@@ -485,13 +487,6 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
         invoice.supplier.bank_account ? `Bank Account No.: ${invoice.supplier.bank_account}` : null,
         invoice.supplier.bank_ifsc ? `Bank IFSC code: ${invoice.supplier.bank_ifsc}` : null,
         invoice.supplier.bank_holder ? `Account Holder's Name: ${invoice.supplier.bank_holder}` : null,
-        /*
-         * THE VPA IN TEXT AS WELL AS IN THE CODE. A QR that will not scan —
-         * a creased printout, a camera that cannot focus — leaves the payer
-         * with an identifier they can type, which is the whole point of
-         * printing the bank details beside it too.
-         */
-        invoice.supplier.upi_id ? `UPI ID: ${invoice.supplier.upi_id}` : null,
       ].filter(Boolean) as string[];
 
       let bankY = doc.y + 2;
@@ -502,6 +497,29 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
     }
 
     y = Math.max(termsBottom, doc.y) + 16;
+
+    /*
+     * THE SIGNATURE BLOCK IS KEPT WHOLE, which is what stopped the blank
+     * page at the end.
+     *
+     * "For: <company>" and "Authorized Signatory" are 48pt apart -- the gap
+     * a signature is written in -- so the pair needs about 68pt. Only the
+     * acknowledgment strip below was guarded; this was not, so when the
+     * first line fitted and the second did not, PDFKit broke the page
+     * ITSELF and carried just those two words over. The result was a final
+     * page holding nothing but "Authorized Signatory", which is the blank
+     * page people were seeing. Measured on a real invoice: 16 lines, page 2
+     * contained 20 characters.
+     *
+     * Moving the whole block when it will not fit means the break happens
+     * where a reader expects one, and never leaves a page with a single
+     * stranded line on it.
+     */
+    const SIGNATURE_BLOCK_H = 68;
+    if (y + SIGNATURE_BLOCK_H > doc.page.height - MARGIN) {
+      doc.addPage();
+      y = MARGIN;
+    }
 
     // Signature block.
     doc.fillColor(TEXT).font('Helvetica-Bold').fontSize(9)
