@@ -50,7 +50,7 @@ export const MIN_ALTERNATIVES = 0;
 export const MAX_ALTERNATIVES = 3;
 
 /*
- * THE FOUR CYCLES REGISTRATION OFFERS: Weekly, 15 Days, Monthly, Yearly.
+ * THE CYCLES REGISTRATION OFFERS: Daily, Weekly, 15 Days, Monthly, Yearly.
  *
  * Mirrors `REGISTRATION_BILLING_CYCLES` in the backend's
  * `billingCycle.service`, which is the authority — the server validates the
@@ -64,8 +64,13 @@ export const MAX_ALTERNATIVES = 3;
  * on the column so no existing business becomes unreadable; neither is in use.
  */
 export const BILLING_CYCLES: Array<{ value: string; label: string }> = [
+  // Each calendar day is its own billing period.
+  { value: 'DAILY', label: 'Daily' },
+  // Anchored to the month: 1st-7th, 8th-14th, 15th-21st, 22nd-28th, then
+  // the 29th to the end. Every period starts on a fixed day of the month,
+  // so a week no longer runs from one month into the next.
   { value: 'WEEKLY', label: 'Weekly' },
-  // Anchored to the month: the 1st-14th and the 15th-end.
+  // Anchored to the month: the 1st-15th and the 16th-end.
   { value: 'FORTNIGHTLY', label: '15 Days' },
   { value: 'MONTHLY', label: 'Monthly' },
   { value: 'YEARLY', label: 'Yearly' },

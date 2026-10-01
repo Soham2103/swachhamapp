@@ -351,6 +351,19 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
           <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
         </TouchableOpacity>
 
+        {/* New Business: the same form the Manager raises one with, so a
+            Super Admin can register a business without going through a
+            Manager. It creates the same request, which the Super Admin
+            then approves on the existing Approvals screen. */}
+        <TouchableOpacity
+          style={[styles.wideAction, { marginBottom: SPACING.sm }]}
+          onPress={() => navigation.navigate('SuperAdminNewBusiness')}
+        >
+          <Ionicons name="business-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.wideActionText}>Business Registration</Text>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
+        </TouchableOpacity>
+
         {/* Order Requests: the same queue the Manager works. Either may
             accept; the first to do so grants it and the other's button
             goes. Placed above the read-only entries because it is work

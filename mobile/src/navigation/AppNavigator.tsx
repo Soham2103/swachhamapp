@@ -759,6 +759,11 @@ function SuperAdminStack() {
           two screens being kept in step. Either may accept; whoever is
           first wins and the other's card goes on the next poll. */}
       <Stack.Screen name="SuperAdminOrderRequests" component={ManagerOrderRequestsScreen} />
+      {/* New Business: the MANAGER'S OWN form, registered here too, so the
+          GST verification, the fields and the request it raises are the
+          same on both sides. The request still goes to the existing
+          approvals screen afterwards. */}
+      <Stack.Screen name="SuperAdminNewBusiness" component={ManagerNewBusinessScreen} />
       <Stack.Screen name="SuperAdminEditBusiness" component={SuperAdminEditBusinessScreen} />
       {/* Price List: the menu, then one screen per list. */}
       <Stack.Screen name="SuperAdminPriceList" component={SuperAdminPriceListScreen} />

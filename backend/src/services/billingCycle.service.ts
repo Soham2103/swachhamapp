@@ -29,6 +29,17 @@ import { addDays, getBusinessDate } from '../utils/istTime';
  * nothing is lost by leaving them addressable and offering neither.
  */
 export const BILLING_CYCLES = [
+  /*
+   * DAILY: each calendar day is its own billing period.
+   *
+   * A REGISTERED CYCLE, unlike CUSTOM below. The two look the same on a
+   * single date and are not the same thing -- DAILY is how a business is
+   * billed every day and its periods chain like any other cycle's, CUSTOM
+   * is a one-off invoice for dates an operator picked. Migration 078 adds
+   * this to the `businesses.billing_cycle` enum; CUSTOM is deliberately
+   * absent from it.
+   */
+  'DAILY',
   'WEEKLY',
   'MONTHLY',
   'FORTNIGHTLY',
@@ -58,6 +69,7 @@ export const BILLING_CYCLES = [
 export type BillingCycle = (typeof BILLING_CYCLES)[number];
 
 export const BILLING_CYCLE_LABELS: Record<BillingCycle, string> = {
+  DAILY: 'Daily',
   WEEKLY: 'Weekly',
   MONTHLY: 'Monthly',
   // Labelled "15 Days" because that is what it is called in the business:
@@ -80,6 +92,7 @@ export const BILLING_CYCLE_LABELS: Record<BillingCycle, string> = {
  * works — `parseBillingCycle` accepts them — it simply cannot be chosen here.
  */
 export const REGISTRATION_BILLING_CYCLES: readonly BillingCycle[] = [
+  'DAILY',
   'WEEKLY',
   'FORTNIGHTLY',
   'MONTHLY',
@@ -183,35 +196,39 @@ export function periodFor(cycle: BillingCycle, onDate: string): BillingPeriod {
   switch (cycle) {
     case 'WEEKLY': {
       /*
-       * MONDAY TO SUNDAY, anchored to the calendar week like every other
-       * cycle here is anchored to the month or the year — not a rolling seven
-       * days from whenever the business was onboarded, which would drift and
-       * make two businesses' weeks incomparable.
+       * ANCHORED TO THE MONTH: 1–7, 8–14, 15–21, 22–28, then 29 to the end.
        *
-       * `Date.UTC` and `getUTCDay` throughout: the date is already a calendar
-       * date in the business timezone, and going through UTC is what stops the
-       * server's own zone shifting the boundary by a day.
+       * IT WAS MONDAY TO SUNDAY, which meant a week could begin in one month
+       * and end in the next, and the period a business was billed for
+       * depended on which weekday the month happened to start on. Every
+       * billing period now starts on the 1st, so the first week of September
+       * is 1–7 September whatever day that is.
+       *
+       * THE LAST BLOCK IS SHORT, by construction: a 30-day month ends 29–30
+       * and a 31-day month 29–31. That is what anchoring to the month means
+       * -- the alternative is a week that runs into the next month, which is
+       * exactly what this replaced.
        */
-      const at = new Date(Date.UTC(y, m - 1, d));
-      // getUTCDay is 0 for Sunday; treat Sunday as the 7th day, not the 1st,
-      // so the week runs Monday–Sunday rather than Sunday–Saturday.
-      const weekday = at.getUTCDay() === 0 ? 7 : at.getUTCDay();
-      const monday = new Date(at);
-      monday.setUTCDate(at.getUTCDate() - (weekday - 1));
-      const sunday = new Date(monday);
-      sunday.setUTCDate(monday.getUTCDate() + 6);
-
-      const from = key(monday.getUTCFullYear(), monday.getUTCMonth() + 1, monday.getUTCDate());
-      const to = key(sunday.getUTCFullYear(), sunday.getUTCMonth() + 1, sunday.getUTCDate());
-      const f = parts(from);
-      const t = parts(to);
-      // "1–7 Sep 2026" inside one month, "28 Sep–4 Oct 2026" across two.
-      const label =
-        f.m === t.m && f.y === t.y
-          ? `${f.d}–${t.d} ${MONTH_SHORT[f.m - 1]} ${f.y}`
-          : `${f.d} ${MONTH_SHORT[f.m - 1]}–${t.d} ${MONTH_SHORT[t.m - 1]} ${t.y}`;
-      return { cycle, from, to, label };
+      const start = Math.min(29, Math.floor((d - 1) / 7) * 7 + 1);
+      const from = key(y, m, start);
+      const to = key(y, m, Math.min(start + 6, daysInMonth(y, m)));
+      return {
+        cycle,
+        from,
+        to,
+        label: `${parts(from).d}–${parts(to).d} ${MONTH_SHORT[m - 1]} ${y}`,
+      };
     }
+
+    case 'DAILY':
+      // One calendar day. The period starts on its own first day, which for
+      // a daily cycle is the date itself.
+      return {
+        cycle,
+        from: onDate,
+        to: onDate,
+        label: `${d} ${MONTH_SHORT[m - 1]} ${y}`,
+      };
 
     case 'MONTHLY':
       return {
@@ -222,9 +239,18 @@ export function periodFor(cycle: BillingCycle, onDate: string): BillingPeriod {
       };
 
     case 'FORTNIGHTLY': {
-      const firstHalf = d <= 14;
-      const from = firstHalf ? key(y, m, 1) : key(y, m, 15);
-      const to = firstHalf ? key(y, m, 14) : endOfMonth(y, m);
+      /*
+       * 1–15, THEN 16 TO THE END OF THE MONTH.
+       *
+       * It was 1–14 and 15–end. Both halves still start on a fixed day of
+       * the month; the boundary moved so the first period is the 1st to the
+       * 15th, which is what "15 days" is taken to mean. The second half is
+       * 13, 14 or 15 days depending on the month, as the shorter half
+       * always was.
+       */
+      const firstHalf = d <= 15;
+      const from = firstHalf ? key(y, m, 1) : key(y, m, 16);
+      const to = firstHalf ? key(y, m, 15) : endOfMonth(y, m);
       return {
         cycle,
         from,

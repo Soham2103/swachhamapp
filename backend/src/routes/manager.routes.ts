@@ -56,6 +56,23 @@ router.use(authenticate);
 const approversOnly = authorize('MANAGER', 'SUPER_ADMIN');
 const managerOnly = authorize('MANAGER');
 
+/**
+ * The paths a Super Admin shares with a Manager.
+ *
+ * ORDER REQUESTS, because both work that one queue and either may accept.
+ *
+ * BUSINESS REGISTRATION, because the Super Admin now raises one too, with
+ * the same form and the same GST verification -- the request it creates is
+ * the same row, and the Super Admin still approves it afterwards through
+ * the existing approvals screen. `/gst/verify` comes with it: the form
+ * cannot be completed without it.
+ *
+ * Everything else under /api/manager stays Manager-only. Rider and sorter
+ * requests, the manager summary and the rest were not asked for and are
+ * not opened.
+ */
+const SHARED_PREFIXES = ['/order-requests', '/requests/business', '/gst/verify'];
+
 router.use((req, res, next) => {
   /*
    * One explicit branch rather than a regex path.
@@ -65,9 +82,10 @@ router.use((req, res, next) => {
    * choice is made here in plain code where every request takes one of the
    * two guards and neither can be skipped.
    */
-  const isOrderRequest = req.path === '/order-requests'
-    || req.path.startsWith('/order-requests/');
-  return (isOrderRequest ? approversOnly : managerOnly)(req, res, next);
+  const shared = SHARED_PREFIXES.some(
+    (prefix) => req.path === prefix || req.path.startsWith(`${prefix}/`)
+  );
+  return (shared ? approversOnly : managerOnly)(req, res, next);
 });
 
 const asString = (value: unknown): string | undefined =>
