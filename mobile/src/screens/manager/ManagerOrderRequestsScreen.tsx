@@ -139,6 +139,14 @@ function hoursSince(value?: string | null): number {
   return (Date.now() - then) / 3_600_000;
 }
 
+/**
+ * How often the open queue is re-read.
+ *
+ * Fifteen seconds: long enough to be unnoticeable, short enough that the
+ * other approver's card goes before anyone is likely to press it.
+ */
+const REFRESH_MS = 15_000;
+
 /** What a Manager has chosen on one card, before it is submitted. */
 interface DraftPickup {
   date: string | null;
@@ -233,7 +241,34 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
 
   // Re-read on focus, so a booking placed while this screen was in the
   // background appears on return without anything having to push it.
-  useFocusEffect(useCallback(() => { load(); }, [load]));
+  /**
+   * RE-READ WHILE THE SCREEN IS OPEN, not only when it is opened.
+   *
+   * A Manager and a Super Admin work this same queue and either may accept.
+   * The database settles the race -- the row is locked and its status
+   * checked inside the transaction, so the second acceptance gets a 409 --
+   * but the loser would otherwise keep a live Accept button until they
+   * happened to refresh, and pressing it would fail rather than simply not
+   * being offered.
+   *
+   * POLLED RATHER THAN PUSHED, which is this project's existing answer: the
+   * backend emits `order-request:taken`, but the app has no socket client
+   * (see the note in `riderStore`) and adding one is a dependency decision
+   * rather than something to slip in with a feature. The emit is already
+   * there for whenever a listener exists.
+   *
+   * Stopped on blur by `useFocusEffect`'s cleanup, so a screen nobody is
+   * looking at makes no requests.
+   */
+  useFocusEffect(useCallback(() => {
+    load();
+    const timer = setInterval(() => {
+      // Never mid-submit: a re-read that lands between the accept and its
+      // own reload would redraw the card the operator is already acting on.
+      if (!submitting) load();
+    }, REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [load, submitting]));
 
   /*
    * THE SCHEDULED TAB KEEPS ITSELF CURRENT.

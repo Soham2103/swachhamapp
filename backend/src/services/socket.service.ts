@@ -66,6 +66,19 @@ class SocketService {
         socket.join(`rider:${userId}`);
       }
 
+      /*
+       * APPROVERS SHARE A ROOM, for the same reason riders do.
+       *
+       * A Manager and a Super Admin see the SAME order-request queue, and
+       * either may accept. Whoever gets there first, the other's card has to
+       * stop being acceptable at once -- so the fact travels to the group
+       * rather than being discovered on the next refresh. One room because
+       * the message is identical for both roles.
+       */
+      if (userId && (userRole === 'MANAGER' || userRole === 'SUPER_ADMIN')) {
+        socket.join('approvers');
+      }
+
       // Join order room (with access verification)
       socket.on('join-order', async (data: { orderId: string }) => {
         try {
@@ -194,6 +207,21 @@ class SocketService {
     if (!this.io) return;
     this.io.to('riders').emit('rider:job-taken', { jobId, ...payload });
     logger.debug(`[Socket] Emitted rider:job-taken for job ${jobId}`);
+  }
+
+  /**
+   * Clears an order request from every approver who was shown it.
+   *
+   * The mirror of `emitJobTaken` for riders, and for the same reason: a
+   * Manager and a Super Admin look at one queue, so the loser of a race
+   * must be told immediately rather than finding out by refreshing. The
+   * payload names the order and who took it; a screen that no longer has
+   * that card ignores it.
+   */
+  emitOrderRequestTaken(orderId: string, payload: object): void {
+    if (!this.io) return;
+    this.io.to('approvers').emit('order-request:taken', { orderId, ...payload });
+    logger.debug(`[Socket] Emitted order-request:taken for order ${orderId}`);
   }
 
   /** The advisory that an order has been placed near a rider. */

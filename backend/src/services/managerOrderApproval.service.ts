@@ -589,6 +589,25 @@ export async function acceptOrder(
   });
 
   /*
+   * AND THE OTHER APPROVER'S CARD GOES.
+   *
+   * A Manager and a Super Admin watch the same queue and either may accept.
+   * The database already decides the race -- the row is locked and the
+   * status checked inside the transaction above, so a second acceptance
+   * gets a 409 -- but the loser would otherwise keep a live Accept button
+   * until they happened to refresh, and pressing it would fail rather than
+   * simply not being offered.
+   *
+   * Emitted AFTER the commit, so nothing is withdrawn from a screen until
+   * the acceptance is actually a fact.
+   */
+  socketService.emitOrderRequestTaken(id, {
+    orderNumber: order.order_number,
+    acceptedBy: managerId,
+    status: APPROVED_STATUS,
+  });
+
+  /*
    * THE RIDER'S PICKUP JOB.
    *
    * This is what actually puts the order in front of a rider: the advisory

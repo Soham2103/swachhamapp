@@ -753,6 +753,12 @@ function SuperAdminStack() {
       {/* GST Report: a read of issued invoices for a financial period.
           Registered HERE and nowhere else, so the stack restricts it. */}
       <Stack.Screen name="SuperAdminGstReport" component={SuperAdminGstReportScreen} />
+      {/* Order Requests: the MANAGER'S OWN SCREEN, registered here too.
+          The same component, so the request details and the acceptance
+          flow are identical for both roles by construction rather than by
+          two screens being kept in step. Either may accept; whoever is
+          first wins and the other's card goes on the next poll. */}
+      <Stack.Screen name="SuperAdminOrderRequests" component={ManagerOrderRequestsScreen} />
       <Stack.Screen name="SuperAdminEditBusiness" component={SuperAdminEditBusinessScreen} />
       {/* Price List: the menu, then one screen per list. */}
       <Stack.Screen name="SuperAdminPriceList" component={SuperAdminPriceListScreen} />

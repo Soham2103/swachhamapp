@@ -351,6 +351,19 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
           <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
         </TouchableOpacity>
 
+        {/* Order Requests: the same queue the Manager works. Either may
+            accept; the first to do so grants it and the other's button
+            goes. Placed above the read-only entries because it is work
+            waiting to be done rather than a report. */}
+        <TouchableOpacity
+          style={[styles.wideAction, { marginBottom: SPACING.sm }]}
+          onPress={() => navigation.navigate('SuperAdminOrderRequests')}
+        >
+          <Ionicons name="checkmark-done-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.wideActionText}>Order Requests</Text>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
+        </TouchableOpacity>
+
         {/* GST Report: the issued invoices for a financial period, as the
             return needs them. A read beside the other read-only entries --
             it issues no invoice and changes none. */}

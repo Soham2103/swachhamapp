@@ -40,7 +40,35 @@ import { AppError } from '../utils/appError';
 const router = Router();
 
 router.use(authenticate);
-router.use(authorize('MANAGER'));
+
+/*
+ * MANAGER ONLY, EXCEPT THE ORDER-REQUEST QUEUE.
+ *
+ * A Super Admin now works the same queue -- same requests, same details,
+ * same acceptance -- so those routes admit both roles. Everything else
+ * under /api/manager stays Manager-only: opening the whole router would
+ * hand the Super Admin a manager's summary, GST verification and creation
+ * requests, none of which was asked for.
+ *
+ * Scoped by PATH rather than by a second router so the handlers are
+ * literally the same ones, and the two sides cannot drift.
+ */
+const approversOnly = authorize('MANAGER', 'SUPER_ADMIN');
+const managerOnly = authorize('MANAGER');
+
+router.use((req, res, next) => {
+  /*
+   * One explicit branch rather than a regex path.
+   *
+   * A negative-lookahead mount that failed to match would leave a route
+   * with only `authenticate` on it -- unguarded rather than noisy -- so the
+   * choice is made here in plain code where every request takes one of the
+   * two guards and neither can be skipped.
+   */
+  const isOrderRequest = req.path === '/order-requests'
+    || req.path.startsWith('/order-requests/');
+  return (isOrderRequest ? approversOnly : managerOnly)(req, res, next);
+});
 
 const asString = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
