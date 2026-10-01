@@ -847,6 +847,77 @@ function dayLabel(dateKey: string): string {
   return month ? `${Number(d)} ${month} ${y}` : String(dateKey);
 }
 
+/** A stretch of days inside a window that an invoice of its own already bills. */
+interface BilledSpan {
+  from: string;
+  to: string;
+  /** Null when that invoice covered both laundry types. */
+  laundry_type: InvoiceLaundryType | null;
+}
+
+/**
+ * The parts of this window that have ALREADY BEEN INVOICED ON THEIR OWN.
+ *
+ * WHY THIS EXISTS. A Daily invoice for 30 September and the September monthly
+ * invoice are two documents over overlapping days, and until now both billed
+ * the 30th -- the business was charged for that day twice. This finds the
+ * shorter invoices sitting inside the window being built so their days can be
+ * left out of it; the day keeps the invoice that was raised for it, and the
+ * longer invoice bills the rest.
+ *
+ * ONLY DAY-WISE AND AD-HOC INVOICES COUNT -- the `DAILY` cycle and the
+ * `CUSTOM` kind the Daily and Date Range options record. Those are the two
+ * that exist to bill a chosen day or stretch of days, so a day they cover was
+ * deliberately billed on its own.
+ *
+ * A CYCLE ROW INSIDE A CYCLE PERIOD IS NOT ONE OF THESE, and must not be
+ * read as one. This data holds pairs like 1-30 and 1-31 August, both MONTHLY,
+ * from before an invoice was pinned to its billing period: two numbers for
+ * one month, not a part of it billed separately. Treating the shorter as
+ * already-billed would empty the longer one -- measured on business 48, whose
+ * 1-31 August invoice became unreopenable until this was narrowed.
+ *
+ * ONLY SHORTER PERIODS COUNT, which is the direction of the rule. A row whose
+ * period IS this window is the invoice being rebuilt (or its Hotel/Guest
+ * counterpart) and is excluded by the equality test -- without that, a daily
+ * invoice would find its own row and bill nothing at all.
+ *
+ * ONLY ISSUED INVOICES COUNT, by construction: a row exists only once the
+ * document has been downloaded, and a preview writes nothing. Looking at one
+ * does not take days away from anything.
+ *
+ * The type is carried per row because Hotel and Guest are separate invoices:
+ * a Daily Hotel invoice takes that day's Hotel orders out and leaves the
+ * Guest ones where they are. A row with no type covered both, so it takes
+ * both.
+ */
+async function billedSpansInside(
+  businessId: string,
+  from: string,
+  to: string,
+  laundryType: InvoiceLaundryType | null
+): Promise<BilledSpan[]> {
+  const result = await query<any>(
+    `SELECT DISTINCT
+            DATE_FORMAT(period_from, '%Y-%m-%d') AS period_from,
+            DATE_FORMAT(period_to, '%Y-%m-%d') AS period_to,
+            laundry_type
+       FROM business_invoices
+      WHERE business_id = ?
+        AND billing_cycle IN ('DAILY', 'CUSTOM')
+        AND period_from >= ? AND period_to <= ?
+        AND NOT (period_from = ? AND period_to = ?)
+        AND (laundry_type IS NULL OR ? IS NULL OR laundry_type = ?)
+      ORDER BY period_from, period_to`,
+    [businessId, from, to, from, to, laundryType, laundryType]
+  );
+  return result.rows.map((row: any) => ({
+    from: String(row.period_from),
+    to: String(row.period_to),
+    laundry_type: (row.laundry_type as InvoiceLaundryType | null) ?? null,
+  }));
+}
+
 /**
  * Builds the invoice for one business over one date range.
  *
@@ -1054,6 +1125,31 @@ export async function buildInvoice(
   const orderTypeClause = laundryType ? ' AND o.laundry_type = ?' : '';
   const orderTypeValues = laundryType ? [laundryType] : [];
 
+  /*
+   * DAYS ALREADY BILLED ON AN INVOICE OF THEIR OWN ARE LEFT OUT OF THIS ONE.
+   *
+   * One term per shorter invoice found inside the window -- the same day
+   * comparison the window itself uses, in the business timezone, so a day is
+   * on one side of the line or the other and never on both. A term carries
+   * the laundry type only when that invoice had one.
+   *
+   * Applied at the ORDER level, which is where the window is applied, so the
+   * invoice's order list, its order count, its lines and its totals all come
+   * from the same set of orders. There is no second place to keep in step.
+   */
+  const billedSpans = await billedSpansInside(businessId, from, to, laundryType ?? null);
+  const billedTerms: string[] = [];
+  const billedValues: any[] = [];
+  for (const span of billedSpans) {
+    billedTerms.push(
+      `(DATE(CONVERT_TZ(o.created_at, '+00:00', ?)) BETWEEN ? AND ?` +
+        `${span.laundry_type ? ' AND o.laundry_type = ?' : ''})`
+    );
+    billedValues.push(config.BUSINESS_TZ_OFFSET, span.from, span.to);
+    if (span.laundry_type) billedValues.push(span.laundry_type);
+  }
+  const billedClause = billedTerms.length ? ` AND NOT (${billedTerms.join(' OR ')})` : '';
+
   // Orders belong to a business through its users, which is the only link
   // between the two tables. Cancelled orders are left out — nothing is billed
   // for an order that never happened.
@@ -1065,13 +1161,37 @@ export async function buildInvoice(
        JOIN business_users bu ON bu.id = o.business_user_id
       WHERE bu.business_id = ?
         AND o.status <> 'CANCELLED'
-        AND DATE(CONVERT_TZ(o.created_at, '+00:00', ?)) BETWEEN ? AND ?${orderTypeClause}
+        AND DATE(CONVERT_TZ(o.created_at, '+00:00', ?)) BETWEEN ? AND ?${orderTypeClause}${billedClause}
       ORDER BY o.created_at ASC`,
-    [config.BUSINESS_TZ_OFFSET, businessId, config.BUSINESS_TZ_OFFSET, from, to, ...orderTypeValues]
+    [
+      config.BUSINESS_TZ_OFFSET,
+      businessId,
+      config.BUSINESS_TZ_OFFSET,
+      from,
+      to,
+      ...orderTypeValues,
+      ...billedValues,
+    ]
   );
   const orders = ordersResult.rows;
 
   if (orders.length === 0) {
+    /*
+     * NOTHING LEFT IS NOT THE SAME AS NOTHING AT ALL. When every day that had
+     * orders has already been invoiced on its own, saying "no orders in the
+     * selected period" sends the operator looking for missing data. The days
+     * taken out are named instead.
+     */
+    if (billedSpans.length > 0) {
+      const spanLabels = billedSpans.map((span) =>
+        span.from === span.to ? dayLabel(span.from) : `${dayLabel(span.from)} to ${dayLabel(span.to)}`
+      );
+      throw new AppError(
+        `Every ${typeLabel ? `${typeLabel} ` : ''}order in this period is already billed on a ` +
+          `separate invoice (${spanLabels.join('; ')}), so there is nothing left to invoice.`,
+        404
+      );
+    }
     throw new AppError(
       typeLabel
         ? `This business has no ${typeLabel} orders in the selected period.`
