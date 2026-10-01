@@ -64,14 +64,20 @@ export const LAUNDRY_TYPES: Array<{ value: LaundryTypeValue; label: string; icon
 /**
  * HOW THE INVOICE'S PERIOD IS CHOSEN.
  *
- * Billing cycle is the existing behaviour and the default. The other two
- * bill exactly the dates picked, for a settlement that does not line up
- * with the business's cycle; the server records those as CUSTOM so they
- * stay separate from cycle invoices.
+ * Billing cycle is the existing behaviour and the default. Date range bills
+ * exactly the dates picked, for a settlement that does not line up with the
+ * business's cycle; the server records those as CUSTOM so they stay separate
+ * from cycle invoices, and leaves their days out of the cycle invoice that
+ * covers them for as long as the range invoice exists.
+ *
+ * THERE WAS A DAILY MODE AND IT IS GONE, by request. A single day is still
+ * billable and is the same document: choose Date range and pick the same
+ * date at both ends. Daily invoices already issued are untouched -- they keep
+ * their numbers, stay in the history, and still hold their day back from the
+ * cycle invoice.
  */
-const PERIOD_MODES: Array<{ value: 'CYCLE' | 'DAILY' | 'RANGE'; label: string; hint: string }> = [
+const PERIOD_MODES: Array<{ value: 'CYCLE' | 'RANGE'; label: string; hint: string }> = [
   { value: 'CYCLE', label: 'Billing cycle', hint: "One of this business's own billing periods" },
-  { value: 'DAILY', label: 'Daily', hint: 'One calendar date' },
   { value: 'RANGE', label: 'Date range', hint: 'A start and end date, both included' },
 ];
 
@@ -132,7 +138,7 @@ export default function GstInvoiceModal({
    * cycle CUSTOM and they can never be adopted by (or adopt) a cycle
    * invoice. See findInvoiceForPeriod.
    */
-  const [mode, setMode] = useState<'CYCLE' | 'DAILY' | 'RANGE'>('CYCLE');
+  const [mode, setMode] = useState<'CYCLE' | 'RANGE'>('CYCLE');
 
   const [periods, setPeriods] = useState<BillingPeriod[]>([]);
   const [periodsError, setPeriodsError] = useState('');
@@ -182,8 +188,8 @@ export default function GstInvoiceModal({
    * button, let alone produce an invoice. Dates are YYYY-MM-DD so a string
    * comparison is a date comparison -- no parsing, and so no timezone.
    *
-   * Only the range mode can be wrong this way: Daily uses one date for both
-   * ends, and a cycle period comes from the server already formed.
+   * Only the range mode can be wrong this way: a cycle period comes from the
+   * server already formed.
    */
   const rangeError =
     mode === 'RANGE'
@@ -445,9 +451,10 @@ export default function GstInvoiceModal({
 
             {/* HOW THE PERIOD IS PICKED.
                 Billing cycle is the existing behaviour and stays the
-                default. Daily and Date Range bill exactly what is chosen --
-                useful for a one-off settlement that does not line up with
-                the business's cycle. */}
+                default. Date range bills exactly what is chosen -- useful
+                for a one-off settlement that does not line up with the
+                business's cycle, and for a single day, which is the same
+                date at both ends. */}
             <Text style={sa.label}>PERIOD TYPE</Text>
             <View style={{ flexDirection: 'row', gap: SPACING.xs }}>
               {PERIOD_MODES.map((option) => {
@@ -461,10 +468,8 @@ export default function GstInvoiceModal({
                       /*
                        * Switching mode changes what the dates MEAN, so the
                        * preview is dropped -- it belongs to the window it
-                       * was fetched for. Daily collapses To onto From so the
-                       * one date shown is the one billed.
+                       * was fetched for.
                        */
-                      if (option.value === 'DAILY') setTo(from);
                       reset();
                     }}
                     accessibilityRole="tab"
@@ -476,26 +481,6 @@ export default function GstInvoiceModal({
                 );
               })}
             </View>
-
-            {mode === 'DAILY' && (
-              <>
-                <Text style={sa.label}>DATE</Text>
-                <TouchableOpacity
-                  style={[sa.input, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}
-                  onPress={() => setPicking('from')}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Invoice date: ${formatLongDate(from)}. Tap to change.`}
-                >
-                  <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
-                  <Text style={{ color: COLORS.TextPrimary, fontFamily: TYPOGRAPHY.fontFamily }}>
-                    {formatLongDate(from)}
-                  </Text>
-                </TouchableOpacity>
-                <Text style={sa.cardMeta}>
-                  Only eligible orders from this one date are billed.
-                </Text>
-              </>
-            )}
 
             {mode === 'RANGE' && (
               <>
@@ -809,20 +794,19 @@ export default function GstInvoiceModal({
         value={picking === 'to' ? to : from}
         // Nothing can be billed for a day that has not happened.
         maxDate={today}
-        title={
-          mode === 'DAILY' ? 'Invoice date' : picking === 'to' ? 'To date' : 'From date'
-        }
+        title={picking === 'to' ? 'To date' : 'From date'}
         onSelect={(key) => {
           if (picking === 'to') {
             setTo(key);
           } else {
             setFrom(key);
             /*
-             * DAILY MOVES BOTH ENDS. The window is one day, so leaving To
-             * behind would bill from the new date to the old one -- a range
-             * the operator never chose, and in Daily mode cannot even see.
+             * A START AFTER THE END IS NOT A RANGE. Moving From past To would
+             * leave the pair describing a backwards window, so To comes with
+             * it; picking the same date at both ends is how one day is
+             * billed, and this is what makes that the natural next tap.
              */
-            if (mode === 'DAILY') setTo(key);
+            if (to < key) setTo(key);
           }
           setPicking(null);
           reset();

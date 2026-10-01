@@ -88,10 +88,10 @@ function drawnStringsIn(pdf: Buffer): string[] {
 /** The 2019 periods this test allocates against, one per allocation. */
 const P = (n: number) => ({ from: `2019-${String(n).padStart(2, '0')}-01`, to: `2019-${String(n).padStart(2, '0')}-28` });
 
-async function counterFor(businessId: string): Promise<number> {
+/** The ONE counter every business and both laundry types draw from. */
+async function counter(): Promise<number> {
   const r = await query<{ next_value: number }>(
-    `SELECT next_value FROM business_invoice_sequence WHERE business_id = ?`,
-    [businessId]
+    `SELECT next_value FROM invoice_number_sequence WHERE id = 1`
   );
   return r.rows.length > 0 ? Number(r.rows[0].next_value) : 1;
 }
@@ -122,7 +122,7 @@ async function main() {
        FROM businesses ORDER BY id LIMIT 2`
   );
   if (businesses.rows.length < 2) {
-    console.log('  SKIP  need two businesses to test per-business isolation');
+    console.log('  SKIP  need two businesses to test that they share one sequence');
     console.log(`\n${passed} passed, ${failed} failed`);
     return;
   }
@@ -130,9 +130,8 @@ async function main() {
   const idA = String(A.id);
   const idB = String(B.id);
 
-  const beforeA = await counterFor(idA);
-  const beforeB = await counterFor(idB);
-  console.log(`\n  ${A.name} (#${idA}) is at ${beforeA}; ${B.name} (#${idB}) is at ${beforeB}\n`);
+  const before = await counter();
+  console.log(`\n  the shared sequence is at ${before}; testing with ${A.name} (#${idA}) and ${B.name} (#${idB})\n`);
 
   const allocate = (businessId: string, month: number, type: InvoiceLaundryType | null) => {
     const period = P(month);
@@ -146,9 +145,9 @@ async function main() {
       idA, previewPeriod.from, previewPeriod.to, 'hotel', { allocate: false }
     );
     check('a preview shows the number the invoice would take',
-      preview.invoiceNumber === `SWCH/INV/${beforeA}`, preview.invoiceNumber);
-    check('and reserves nothing', preview.serial === null && (await counterFor(idA)) === beforeA,
-      `counter still ${await counterFor(idA)}`);
+      preview.invoiceNumber === `SWCH/INV/${before}`, preview.invoiceNumber);
+    check('and reserves nothing', preview.serial === null && (await counter()) === before,
+      `counter still ${await counter()}`);
 
     /* -- HOTEL, GUEST, HOTEL, GUEST — ONE RUNNING SEQUENCE -- */
     const first = await allocate(idA, 1, 'hotel');
@@ -157,15 +156,15 @@ async function main() {
     const fourth = await allocate(idA, 4, 'guest');
 
     check('the first issued invoice takes the number the preview showed',
-      first.invoiceNumber === `SWCH/INV/${beforeA}`, first.invoiceNumber);
+      first.invoiceNumber === `SWCH/INV/${before}`, first.invoiceNumber);
     check('a Guest invoice continues the SAME sequence, it does not restart',
-      second.invoiceNumber === `SWCG/INV/${beforeA + 1}`, second.invoiceNumber);
+      second.invoiceNumber === `SWCG/INV/${before + 1}`, second.invoiceNumber);
     check('the next Hotel invoice carries on from the Guest one',
-      third.invoiceNumber === `SWCH/INV/${beforeA + 2}`, third.invoiceNumber);
+      third.invoiceNumber === `SWCH/INV/${before + 2}`, third.invoiceNumber);
     check('and so does the Guest one after it',
-      fourth.invoiceNumber === `SWCG/INV/${beforeA + 3}`, fourth.invoiceNumber);
+      fourth.invoiceNumber === `SWCG/INV/${before + 3}`, fourth.invoiceNumber);
     check('the four numbers are consecutive across both types',
-      [first, second, third, fourth].every((r, i) => r.serial === beforeA + i),
+      [first, second, third, fourth].every((r, i) => r.serial === before + i),
       [first, second, third, fourth].map((r) => r.serial).join(', '));
 
     /* -- A NUMBER IS PERMANENT -- */
@@ -173,14 +172,15 @@ async function main() {
     check('re-issuing the same invoice returns the number it already has',
       again.invoiceNumber === second.invoiceNumber, `${second.invoiceNumber} -> ${again.invoiceNumber}`);
     check('and takes nothing further from the counter',
-      (await counterFor(idA)) === beforeA + 4, `counter at ${await counterFor(idA)}`);
+      (await counter()) === before + 4, `counter at ${await counter()}`);
 
-    /* -- EACH BUSINESS COUNTS FOR ITSELF -- */
+    /* -- EVERY BUSINESS DRAWS FROM THE SAME SEQUENCE -- */
     const other = await allocate(idB, 1, 'hotel');
-    check("another business's invoice uses ITS OWN next number",
-      other.serial === beforeB, `${other.invoiceNumber} (expected serial ${beforeB})`);
-    check("and did not disturb the first business's counter",
-      (await counterFor(idA)) === beforeA + 4, `counter at ${await counterFor(idA)}`);
+    check("another business's invoice CONTINUES the shared run, it does not start its own",
+      other.serial === before + 4, `${other.invoiceNumber} (expected serial ${before + 4})`);
+    check('so no two businesses can hold the same number',
+      ![first, second, third, fourth].some((r) => r.serial === other.serial),
+      `${other.serial} against ${[first, second, third, fourth].map((r) => r.serial).join(', ')}`);
 
     /* -- NO DUPLICATES UNDER CONCURRENCY -- */
     const CONCURRENT = 8;
@@ -200,23 +200,14 @@ async function main() {
       results.map((r) => r.invoiceNumber).join(' '));
   } finally {
     /*
-     * PUT EVERYTHING BACK. The claims this test wrote are deleted and both
-     * counters are restored to the values they held on entry, so the next real
-     * invoice takes the number it would have taken had this never run.
+     * PUT EVERYTHING BACK. The claims this test wrote are deleted and the
+     * shared counter is restored to the value it held on entry, so the next
+     * real invoice takes the number it would have taken had this never run.
      */
     await query(`DELETE FROM invoice_serial_claims WHERE period_from LIKE '2019-%'`);
-    await query(
-      `UPDATE business_invoice_sequence SET next_value = ? WHERE business_id = ?`,
-      [beforeA, idA]
-    );
-    await query(
-      `UPDATE business_invoice_sequence SET next_value = ? WHERE business_id = ?`,
-      [beforeB, idB]
-    );
-    const restoredA = await counterFor(idA);
-    const restoredB = await counterFor(idB);
-    check('the counters were restored', restoredA === beforeA && restoredB === beforeB,
-      `${A.name} at ${restoredA}, ${B.name} at ${restoredB}`);
+    await query(`UPDATE invoice_number_sequence SET next_value = ? WHERE id = 1`, [before]);
+    const restored = await counter();
+    check('the counter was restored', restored === before, `at ${restored}`);
     const leftover = await query<{ n: number }>(
       `SELECT COUNT(*) AS n FROM invoice_serial_claims WHERE period_from LIKE '2019-%'`
     );

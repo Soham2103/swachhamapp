@@ -2246,6 +2246,27 @@ const superAdminApi = {
     return res.data.data;
   },
 
+  /**
+   * Withdraws one issued invoice.
+   *
+   * The ENTRIES on it are not deleted -- they become billable again. A cycle
+   * invoice leaves out the days a date-range invoice has already billed, so
+   * once that invoice is gone its days come back into the cycle invoice the
+   * next time it is generated.
+   *
+   * Refused by the server when a payment has been recorded against the
+   * invoice; the message says so and is shown as it comes.
+   */
+  deleteInvoiceFromHistory: async (
+    businessId: string,
+    invoiceId: string
+  ): Promise<{ invoice_number: string }> => {
+    const res = await apiClient.delete<ApiResponse<{ invoice_number: string }>>(
+      `/api/super-admin/business-account/${businessId}/invoices/${invoiceId}`
+    );
+    return res.data.data;
+  },
+
   /** One stored invoice, scoped to its business. */
   getInvoiceFromHistory: async (
     businessId: string,

@@ -14,6 +14,7 @@ import {
 import {
   listInvoicesForBusiness,
   getInvoiceForBusiness,
+  deleteInvoiceForBusiness,
 } from '../services/invoiceHistory.service';
 import { renderInvoicePdf, invoiceFileName } from '../services/invoicePdf.service';
 import { createDirectEntry } from '../services/directEntry.service';
@@ -740,6 +741,39 @@ router.get(
       const business = await assertBusiness(req.params.businessId);
       const invoice = await getInvoiceForBusiness(String(business.id), req.params.invoiceId);
       sendSuccess(res, { invoice }, 'Invoice fetched');
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * DELETE /api/super-admin/business-account/:businessId/invoices/:invoiceId
+ *
+ * Withdraws one issued invoice.
+ *
+ * The entries on it are NOT deleted -- they go back to being billable. A
+ * cycle invoice leaves out the days a Date Range or Daily invoice has already
+ * billed, and it reads that from the invoice rows, so removing this one makes
+ * its days eligible for the cycle invoice again.
+ *
+ * Refused when a payment has been recorded against the invoice; see
+ * `deleteInvoiceForBusiness`.
+ */
+router.delete(
+  '/business-account/:businessId/invoices/:invoiceId',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const business = await assertBusiness(req.params.businessId);
+      const deleted = await deleteInvoiceForBusiness(String(business.id), req.params.invoiceId);
+
+      logger.info(
+        `[Invoice] ${deleted.invoice_number} (${deleted.period_from} to ${deleted.period_to}) ` +
+          `deleted by super admin ${authReq.user!.id}`
+      );
+
+      sendSuccess(res, deleted, `Invoice ${deleted.invoice_number} deleted.`);
     } catch (error) {
       next(error);
     }

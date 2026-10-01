@@ -167,17 +167,21 @@ const SERIAL_NUMBER = /^SWC[HG]?\/INV\/\d+$/;
 
 /**
  * The number an invoice is ISSUED under: a prefix for the type, and the
- * business's own running number.
+ * running number.
  *
  *   SWCH/INV/27   hotel
  *   SWCG/INV/28   guest laundry
  *
- * ONE SEQUENCE PER BUSINESS, SHARED BY BOTH TYPES. The prefix is the only
- * thing the laundry type decides. The digits come from a counter held against
- * the business, so an account's invoices run 1, 2, 3, 4 in the order they were
- * issued whether each one is a Hotel or a Guest invoice — a Guest invoice
- * never restarts the numbering and never runs in parallel with the Hotel one.
- * `allocateBusinessSerial` below is what hands them out.
+ * ONE SEQUENCE FOR EVERY BUSINESS AND BOTH TYPES. The prefix is the only
+ * thing the laundry type decides, and the business decides nothing: if one
+ * hotel's invoice is `SWCH/INV/60`, the next invoice issued for any other
+ * hotel is `SWCH/INV/61`. `allocateSharedSerial` below hands them out from a
+ * single counter, so no two invoices can carry the same number.
+ *
+ * IT WAS A COUNTER PER BUSINESS, which is why this data holds a `SWCH/INV/2`
+ * for three different hotels. Those keep their numbers — a number already
+ * printed on a document cannot be restated — and nothing new is issued under
+ * that scheme.
  *
  * NOT PADDED. `SWCH/INV/27` is the whole number; a 0027 would make the same
  * invoice two different strings depending on who wrote it down.
@@ -223,6 +227,21 @@ export function invoiceNumberFor(
 }
 
 /**
+ * WHICH COUNTER AN INVOICE'S NUMBER CAME FROM, and therefore which column on
+ * its row holds it.
+ *
+ *   `shared`   — the one sequence every business and both types draw from,
+ *                which is the scheme in use. Stored in `serial`, under a
+ *                unique key: that key is what makes two invoices sharing a
+ *                number impossible rather than merely unlikely.
+ *   `business` — the per-business counter migration 066 introduced. Stored
+ *                in `business_serial`. Nothing new is issued under it; the
+ *                invoices that were keep their numbers.
+ *   `none`     — a preview, which has taken no number at all.
+ */
+export type InvoiceSerialScope = 'shared' | 'business' | 'none';
+
+/**
  * The number this exact invoice should carry — reused if it has one, freshly
  * allocated only when it is being issued for the first time.
  *
@@ -245,7 +264,7 @@ export async function resolveInvoiceNumber(
   laundryType: InvoiceLaundryType | null,
   /** `custom` keeps an ad-hoc invoice's lookup off the cycle rows. */
   opts: { allocate: boolean; custom?: boolean }
-): Promise<{ invoiceNumber: string; serial: number | null }> {
+): Promise<{ invoiceNumber: string; serial: number | null; scope: InvoiceSerialScope }> {
   const custom = opts.custom === true;
   /*
    * ALREADY ISSUED? THEN IT KEEPS WHAT IT WAS ISSUED UNDER, whatever shape.
@@ -259,12 +278,25 @@ export async function resolveInvoiceNumber(
   // An ad-hoc invoice resolves against ad-hoc rows only. See the parameter.
   const existing = await findInvoiceForPeriod(businessId, from, to, laundryType, custom);
   if (existing) {
-    // The business's own number when it has one; the old global serial is
-    // what an invoice issued before this scheme reports.
-    const serial = existing.business_serial ?? existing.serial;
+    /*
+     * WHICH COLUMN HOLDS ITS NUMBER SAYS WHICH SCHEME ISSUED IT, and that is
+     * what a re-issue has to write back to. `business_serial` is the
+     * per-business counter 066 introduced, `serial` the shared one -- which
+     * is both what 056 used and what is used again now. Writing a number into
+     * the other column would break the unique key that guarantees no two
+     * invoices share a shared serial.
+     */
+    if (existing.business_serial !== null && existing.business_serial !== undefined) {
+      return {
+        invoiceNumber: existing.invoice_number,
+        serial: Number(existing.business_serial),
+        scope: 'business',
+      };
+    }
     return {
       invoiceNumber: existing.invoice_number,
-      serial: serial === null ? null : Number(serial),
+      serial: existing.serial === null ? null : Number(existing.serial),
+      scope: existing.serial === null ? 'none' : 'shared',
     };
   }
 
@@ -277,8 +309,12 @@ export async function resolveInvoiceNumber(
    * a second download of the same invoice minting a second number.
    */
   const typeKey = laundryType ?? '';
-  const claimed = await query<{ serial: number | null; business_serial: number | null }>(
-    `SELECT serial, business_serial FROM invoice_serial_claims
+  const claimed = await query<{
+    serial: number | null;
+    business_serial: number | null;
+    shared_serial: number | null;
+  }>(
+    `SELECT serial, business_serial, shared_serial FROM invoice_serial_claims
       WHERE business_id = ? AND period_from = ? AND period_to = ? AND laundry_type = ?
       LIMIT 1`,
     [businessId, from, to, typeKey]
@@ -286,37 +322,46 @@ export async function resolveInvoiceNumber(
   if (claimed.rows.length > 0) {
     const row = claimed.rows[0];
     /*
-     * A claim made under the OLD scheme has only a global serial, and the
-     * number it stands for is the old-format one — rebuilding it with today's
-     * prefixes would hand back a number the claim was never for.
+     * THREE SCHEMES HAVE WRITTEN CLAIMS, AND EACH HAS ITS OWN COLUMN, so a
+     * claim is rebuilt into the number it was actually made for rather than
+     * into whatever today's scheme would produce from the same digits.
      */
-    if (row.business_serial === null) {
-      const serial = Number(row.serial);
-      return { invoiceNumber: legacySerialNumber(serial, laundryType), serial };
+    if (row.shared_serial !== null) {
+      const serial = Number(row.shared_serial);
+      return { invoiceNumber: invoiceNumberForSerial(serial, laundryType), serial, scope: 'shared' };
     }
-    const serial = Number(row.business_serial);
-    return { invoiceNumber: invoiceNumberForSerial(serial, laundryType), serial };
+    if (row.business_serial !== null) {
+      const serial = Number(row.business_serial);
+      return {
+        invoiceNumber: invoiceNumberForSerial(serial, laundryType),
+        serial,
+        scope: 'business',
+      };
+    }
+    // The pre-066 claim: a shared serial, but one whose number reads
+    // `SWC/HL/INV/0059`. Rebuilding it with today's prefixes would hand back
+    // a number the claim was never for.
+    const serial = Number(row.serial);
+    return { invoiceNumber: legacySerialNumber(serial, laundryType), serial, scope: 'shared' };
   }
 
   if (!opts.allocate) {
     /*
-     * A peek, for the PREVIEW only: what this business's next invoice would be
-     * numbered, without taking it. Two operators previewing at once may see
-     * the same figure; neither has reserved it, and issuing is what decides.
+     * A peek, for the PREVIEW only: what the next invoice would be numbered,
+     * without taking it. Two operators previewing at once may see the same
+     * figure; neither has reserved it, and issuing is what decides.
      *
-     * No row yet means this business has never been issued an invoice, and
-     * its first one is 1 — the same value `allocateBusinessSerial` would
-     * create the counter with.
+     * No row yet means nothing has ever been issued, and the first one is 1 —
+     * the same value `allocateSharedSerial` would create the counter with.
      */
     const peek = await query<{ next_value: number }>(
-      `SELECT next_value FROM business_invoice_sequence WHERE business_id = ?`,
-      [businessId]
+      `SELECT next_value FROM invoice_number_sequence WHERE id = 1`
     );
     const next = peek.rows.length > 0 ? Number(peek.rows[0].next_value) : 1;
-    return { invoiceNumber: invoiceNumberForSerial(next, laundryType), serial: null };
+    return { invoiceNumber: invoiceNumberForSerial(next, laundryType), serial: null, scope: 'none' };
   }
 
-  const allocated = await allocateBusinessSerial(businessId);
+  const allocated = await allocateSharedSerial();
   /*
    * The claim is written under a unique key on the identity, so if a second
    * request for the same invoice got here first its number stands and ours is
@@ -325,22 +370,22 @@ export async function resolveInvoiceNumber(
    */
   await query(
     `INSERT INTO invoice_serial_claims
-       (business_id, period_from, period_to, laundry_type, business_serial)
+       (business_id, period_from, period_to, laundry_type, shared_serial)
      VALUES (?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE business_serial = COALESCE(business_serial, VALUES(business_serial))`,
+     ON DUPLICATE KEY UPDATE shared_serial = COALESCE(shared_serial, VALUES(shared_serial))`,
     [businessId, from, to, typeKey, allocated]
   );
-  const settled = await query<{ business_serial: number | null }>(
-    `SELECT business_serial FROM invoice_serial_claims
+  const settled = await query<{ shared_serial: number | null }>(
+    `SELECT shared_serial FROM invoice_serial_claims
       WHERE business_id = ? AND period_from = ? AND period_to = ? AND laundry_type = ?
       LIMIT 1`,
     [businessId, from, to, typeKey]
   );
   const serial =
-    settled.rows.length > 0 && settled.rows[0].business_serial !== null
-      ? Number(settled.rows[0].business_serial)
+    settled.rows.length > 0 && settled.rows[0].shared_serial !== null
+      ? Number(settled.rows[0].shared_serial)
       : allocated;
-  return { invoiceNumber: invoiceNumberForSerial(serial, laundryType), serial };
+  return { invoiceNumber: invoiceNumberForSerial(serial, laundryType), serial, scope: 'shared' };
 }
 
 /**
@@ -356,33 +401,37 @@ function legacySerialNumber(serial: number, laundryType: InvoiceLaundryType | nu
 }
 
 /**
- * Takes the next invoice number from THIS BUSINESS's counter.
+ * Takes the next invoice number from THE ONE COUNTER.
  *
- * ONE COUNTER PER BUSINESS, SHARED BY HOTEL AND GUEST. The laundry type is
- * not a parameter and deliberately cannot be: it decides the prefix and
- * nothing else, so the digits keep running 1, 2, 3, 4 across both kinds.
+ * ONE SEQUENCE FOR EVERY BUSINESS AND BOTH LAUNDRY TYPES. Neither the
+ * business nor the type is a parameter and deliberately cannot be: the type
+ * decides the prefix and nothing else, and the business decides nothing, so
+ * the digits run 60, 61, 62 across the whole system and no two invoices can
+ * share a number.
  *
- * ATOMIC, so two invoices issued for one business at the same instant cannot
- * take the same number. It is a SINGLE statement:
+ * ATOMIC, so two invoices issued at the same instant cannot take the same
+ * number. It is a SINGLE statement:
  *
- *   - the business has no counter yet — the INSERT creates it, hands back 1
- *     through `LAST_INSERT_ID(1)` and stores 2 as the next value;
- *   - it already has one — `LAST_INSERT_ID(next_value)` returns the number the
+ *   - no counter row yet — the INSERT creates it, hands back 1 through
+ *     `LAST_INSERT_ID(1)` and stores 2 as the next value;
+ *   - it already exists — `LAST_INSERT_ID(next_value)` returns the number the
  *     counter was on and moves it past, under the row lock the UPDATE half of
  *     the statement already holds.
  *
  * Either way MySQL computes the value and remembers it on the SAME statement,
  * so there is no read-then-write window for a second connection to slip into
- * and no explicit transaction is needed. `business_invoice_sequence` has no
+ * and no explicit transaction is needed. `invoice_number_sequence` has no
  * AUTO_INCREMENT column, which is what keeps `LAST_INSERT_ID()` reporting the
  * number we asked it to rather than a new row id.
+ *
+ * Migration 079 raised this counter above every number already in use, so
+ * nothing it hands out can collide with a number an invoice already shows.
  */
-async function allocateBusinessSerial(businessId: string): Promise<number> {
+async function allocateSharedSerial(): Promise<number> {
   await query(
-    `INSERT INTO business_invoice_sequence (business_id, next_value)
-     VALUES (?, LAST_INSERT_ID(1) + 1)
-     ON DUPLICATE KEY UPDATE next_value = LAST_INSERT_ID(next_value) + 1`,
-    [businessId]
+    `INSERT INTO invoice_number_sequence (id, next_value)
+     VALUES (1, LAST_INSERT_ID(1) + 1)
+     ON DUPLICATE KEY UPDATE next_value = LAST_INSERT_ID(next_value) + 1`
   );
   const got = await query<{ serial: number }>(`SELECT LAST_INSERT_ID() AS serial`);
   const serial = Number(got.rows[0]?.serial);
@@ -560,15 +609,18 @@ export interface GstInvoice {
    */
   invoice_number: string;
   /**
-   * The running number this invoice was issued under WITHIN ITS BUSINESS —
-   * the digits in `invoice_number`, shared by Hotel and Guest.
+   * The running number this invoice was issued under — the digits in
+   * `invoice_number`, taken from the one sequence every business and both
+   * laundry types share.
    *
-   * Null on a preview, which has not taken a number, and on an invoice issued
-   * before the per-business sequence existed, where it reports the global
-   * serial that scheme handed out instead. The number above is what
-   * identifies the invoice; this is what the counter gave it.
+   * Null on a preview, which has not taken a number. On an invoice issued
+   * under an earlier scheme it reports the number THAT counter gave it, which
+   * `invoice_serial_scope` names. The number above is what identifies the
+   * invoice; this is what the counter gave it.
    */
   invoice_serial: number | null;
+  /** Which counter `invoice_serial` came from. See `InvoiceSerialScope`. */
+  invoice_serial_scope: InvoiceSerialScope;
   /**
    * The SHORT form shown to people: the first 10 characters of the full one.
    *
@@ -877,10 +929,16 @@ interface BilledSpan {
  * already-billed would empty the longer one -- measured on business 48, whose
  * 1-31 August invoice became unreopenable until this was narrowed.
  *
- * ONLY SHORTER PERIODS COUNT, which is the direction of the rule. A row whose
- * period IS this window is the invoice being rebuilt (or its Hotel/Guest
- * counterpart) and is excluded by the equality test -- without that, a daily
- * invoice would find its own row and bill nothing at all.
+ * ANY OVERLAP COUNTS, not only a period sitting wholly inside this one. A
+ * Date Range invoice is not snapped to the cycle, so it can run from late
+ * August into early September; the days it shares with each month are the
+ * ones taken out of that month, which the term built from it clips to this
+ * window. Requiring containment would have billed those days twice on
+ * exactly the range that was most likely to be asked for.
+ *
+ * A row whose period IS this window is the invoice being rebuilt (or its
+ * Hotel/Guest counterpart) and is excluded by the equality test -- without
+ * that, a date-range invoice would find its own row and bill nothing at all.
  *
  * ONLY ISSUED INVOICES COUNT, by construction: a row exists only once the
  * document has been downloaded, and a preview writes nothing. Looking at one
@@ -905,11 +963,11 @@ async function billedSpansInside(
        FROM business_invoices
       WHERE business_id = ?
         AND billing_cycle IN ('DAILY', 'CUSTOM')
-        AND period_from >= ? AND period_to <= ?
+        AND period_from <= ? AND period_to >= ?
         AND NOT (period_from = ? AND period_to = ?)
         AND (laundry_type IS NULL OR ? IS NULL OR laundry_type = ?)
       ORDER BY period_from, period_to`,
-    [businessId, from, to, from, to, laundryType, laundryType]
+    [businessId, to, from, from, to, laundryType, laundryType]
   );
   return result.rows.map((row: any) => ({
     from: String(row.period_from),
@@ -1383,6 +1441,7 @@ export async function buildInvoice(
   );
   const invoiceNumber = resolved.invoiceNumber;
   const invoiceSerial = resolved.serial;
+  const invoiceSerialScope = resolved.scope;
 
   /*
    * THE FINAL PAYABLE FIGURE, NAMED ONCE.
@@ -1416,6 +1475,7 @@ export async function buildInvoice(
   return {
     invoice_number: invoiceNumber,
     invoice_serial: invoiceSerial,
+    invoice_serial_scope: invoiceSerialScope,
     invoice_number_display: displayInvoiceNumber(invoiceNumber),
     invoice_date: invoiceDate,
     laundry_type: laundryType ?? null,

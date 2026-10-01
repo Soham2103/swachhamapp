@@ -1087,6 +1087,50 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
     }
   };
 
+  /**
+   * Withdraws one invoice, after asking.
+   *
+   * CONFIRMED FIRST, because it cannot be undone: the row is the record that
+   * the invoice exists. The entries on it are NOT deleted -- a date-range
+   * invoice holds its days back from the cycle invoice that covers them, so
+   * deleting it hands those days back, which the dialog says because it is
+   * the reason to do this at all.
+   *
+   * The server refuses an invoice that has a payment recorded against it and
+   * explains why; that message is shown as it comes rather than restated
+   * here, so the screen cannot contradict the rule.
+   */
+  const deleteInvoice = (invoice: InvoiceHistoryEntry) => {
+    if (busyId) return;
+    Alert.alert(
+      'Delete this invoice?',
+      `${invoice.invoice_number_display} (${dmy(invoice.period_from)} – ${dmy(invoice.period_to)}) ` +
+        `will be removed from the history. Its entries are not deleted — they become ` +
+        `billable again on the billing cycle invoice.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            setBusyId(invoice.id);
+            setError('');
+            try {
+              await superAdminApi.deleteInvoiceFromHistory(business.id, invoice.id);
+              await load();
+            } catch (e: any) {
+              setError(
+                e?.response?.data?.message || e?.message || 'Could not delete that invoice.'
+              );
+            } finally {
+              setBusyId(null);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const openInvoicePdf = async (invoice: InvoiceHistoryEntry, share: boolean) => {
     if (busyId) return;
     setBusyId(invoice.id);
@@ -1339,6 +1383,16 @@ function InvoiceHistoryTab({ business }: { business: BusinessAccountSummary }) {
                   label="Share"
                   onPress={() => openInvoicePdf(inv, true)}
                   accessibilityLabel={`Share or save invoice ${inv.invoice_number_display}`}
+                />
+                {/* LAST, AND THE ONLY ONE THAT DESTROYS ANYTHING. Set apart
+                    from the three PDF actions by its tone, and it asks before
+                    it does anything. */}
+                <ActionButton
+                  icon="trash-outline"
+                  label="Delete"
+                  tone="danger"
+                  onPress={() => deleteInvoice(inv)}
+                  accessibilityLabel={`Delete invoice ${inv.invoice_number_display}`}
                 />
               </View>
             </View>

@@ -158,6 +158,21 @@ export async function recordInvoice(
   const laundryType = invoice.laundry_type ?? null;
 
   /*
+   * THE NUMBER GOES IN THE COLUMN ITS OWN COUNTER OWNS.
+   *
+   * `serial` is the shared sequence every business draws from, which is the
+   * scheme in use and carries a unique key -- that key is what makes two
+   * invoices sharing a number impossible. `business_serial` is the
+   * per-business counter migration 066 used; the invoices issued under it
+   * keep their numbers there, and re-issuing one must write back to the same
+   * place. Putting a per-business 4 into the shared column would collide with
+   * every other business's 4 and the write would be refused.
+   */
+  const sharedSerial = invoice.invoice_serial_scope === 'shared' ? invoice.invoice_serial ?? null : null;
+  const businessSerial =
+    invoice.invoice_serial_scope === 'business' ? invoice.invoice_serial ?? null : null;
+
+  /*
    * AN AD-HOC INVOICE LOOKS ONLY AT AD-HOC ROWS.
    *
    * Without this the row written for a Daily or Date Range invoice would be
@@ -188,9 +203,11 @@ export async function recordInvoice(
     await query(
       `UPDATE business_invoices
           SET invoice_number = ?,
-              -- The business's own running number, written beside the string
-              -- it appears in. COALESCE so a re-issue cannot blank it if the
-              -- invoice is ever rebuilt from a path that has no number.
+              -- The running number, written beside the string it appears in,
+              -- in whichever column its counter owns. COALESCE so a re-issue
+              -- cannot blank it if the invoice is ever rebuilt from a path
+              -- that has no number.
+              serial = COALESCE(?, serial),
               business_serial = COALESCE(?, business_serial),
               period_from = ?,
               period_to = ?,
@@ -208,7 +225,8 @@ export async function recordInvoice(
         WHERE id = ?`,
       [
         invoice.invoice_number,
-        invoice.invoice_serial ?? null,
+        sharedSerial,
+        businessSerial,
         invoice.period.from,
         invoice.period.to,
         cycle,
@@ -229,16 +247,18 @@ export async function recordInvoice(
   } else {
     await query(
       `INSERT INTO business_invoices
-         (invoice_number, business_serial, business_id, period_from, period_to,
+         (invoice_number, serial, business_serial, business_id, period_from, period_to,
           billing_cycle, laundry_type, discount_percent, subtotal_amount,
           taxable_amount, tax_amount, total_amount, order_count, line_count,
           generated_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         invoice.invoice_number,
-        // The running number within this business — the digits in the string
-        // above, so the row and the document can never disagree about it.
-        invoice.invoice_serial ?? null,
+        // The running number — the digits in the string above, so the row and
+        // the document can never disagree about it — in the column its own
+        // counter owns.
+        sharedSerial,
+        businessSerial,
         businessId,
         invoice.period.from,
         invoice.period.to,
@@ -482,4 +502,82 @@ export async function getInvoiceForBusiness(
   const row = rows.rows[0];
   if (!row) throw new AppError('Invoice not found', 404);
   return toEntry(row);
+}
+
+/**
+ * Deletes one issued invoice.
+ *
+ * WHAT IT UNDOES. The row is the record that the invoice exists, so removing
+ * it takes the document out of the business's history AND gives its days
+ * back: a cycle invoice leaves out the days a Date Range or Daily invoice has
+ * already billed, and it reads that from these very rows, so once this one is
+ * gone those entries are eligible again the next time the cycle invoice is
+ * generated. Nothing about the ORDERS is touched -- they were never owned by
+ * an invoice, only billed on one.
+ *
+ * THE RESERVED NUMBER GOES WITH IT. A claim holds the number allocated for
+ * this business, period and type; left behind, the next invoice raised for
+ * the same period would be handed the deleted invoice's number back. Deleting
+ * it means the number is retired and the next one comes off the shared
+ * sequence, which is the honest reading of "this invoice no longer exists".
+ *
+ * AN INVOICE WITH A PAYMENT AGAINST IT IS REFUSED, not silently detached.
+ * Receipts record the invoice NUMBER as text, so deleting the invoice would
+ * leave a payment pointing at a document that cannot be opened and would
+ * quietly change what the business owes. The receipt has to be dealt with
+ * first, by someone who knows what the payment was for.
+ *
+ * Both ids are in the WHERE clause, so another business's invoice id is a 404
+ * rather than a deletion.
+ */
+export async function deleteInvoiceForBusiness(
+  businessId: string,
+  invoiceId: string
+): Promise<{ invoice_number: string; period_from: string; period_to: string }> {
+  const found = await query<{
+    id: number;
+    invoice_number: string;
+    period_from: string;
+    period_to: string;
+    laundry_type: string | null;
+  }>(
+    `SELECT id, invoice_number,
+            DATE_FORMAT(period_from, '%Y-%m-%d') AS period_from,
+            DATE_FORMAT(period_to, '%Y-%m-%d') AS period_to,
+            laundry_type
+       FROM business_invoices
+      WHERE business_id = ? AND id = ?`,
+    [businessId, invoiceId]
+  );
+  const invoice = found.rows[0];
+  if (!invoice) throw new AppError('Invoice not found', 404);
+
+  const paid = await query<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM business_payment_receipts
+      WHERE business_id = ? AND invoice_number = ?`,
+    [businessId, invoice.invoice_number]
+  );
+  if (Number(paid.rows[0]?.n ?? 0) > 0) {
+    throw new AppError(
+      `${invoice.invoice_number} has a payment recorded against it and cannot be deleted. ` +
+        `Delete the receipt first if this invoice is being withdrawn.`,
+      409
+    );
+  }
+
+  await query(`DELETE FROM business_invoices WHERE business_id = ? AND id = ?`, [
+    businessId,
+    invoiceId,
+  ]);
+  await query(
+    `DELETE FROM invoice_serial_claims
+      WHERE business_id = ? AND period_from = ? AND period_to = ? AND laundry_type = ?`,
+    [businessId, invoice.period_from, invoice.period_to, invoice.laundry_type ?? '']
+  );
+
+  return {
+    invoice_number: invoice.invoice_number,
+    period_from: invoice.period_from,
+    period_to: invoice.period_to,
+  };
 }
