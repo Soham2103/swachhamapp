@@ -51,6 +51,15 @@ const BAND = THEME.BAND;
 
 const MARGIN = 36;
 
+/**
+ * "For: <company>" and "Authorized Signatory", kept together.
+ *
+ * The two lines are 48pt apart -- the gap a signature is written in -- so the
+ * pair needs about 68pt. Declared here because the page-fit calculation needs
+ * it before the block is drawn.
+ */
+const SIGNATURE_BLOCK_H = 68;
+
 /*
  * THE WATERMARK NOW LIVES IN `pdfTheme` as `drawPageWatermark`.
  *
@@ -288,30 +297,20 @@ export function renderInvoicePdf(invoice: GstInvoice): Promise<Buffer> {
      */
     const ITEM_W = 260;
 
-    const tableHead = (top: number): number => {
-      doc.rect(left, top, width, 19).fill(BLUE);
-      doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8.5);
-      doc.text('#', col.sn + 5, top + 6);
-      doc.text('Item name', col.item, top + 6);
-      doc.text('Quantity', col.qty, top + 6, { width: 42, align: 'right' });
-      doc.text('Unit', col.unit, top + 6, { width: 38 });
-      // PDFKit's built-in fonts are WinAnsi and have no rupee glyph, so the
-      // currency is stated in the heading instead of printed per amount.
-      doc.text('Price/ unit', col.rate, top + 6, { width: 62, align: 'right' });
-      doc.text('Amount', col.amount, top + 6, { width: 72, align: 'right' });
-      return top + 19;
-    };
-
-    y = tableHead(y);
-
-    invoice.lines.forEach((line, index) => {
-      // A continued table keeps its headings, so page two is still readable.
-      if (y > doc.page.height - 250) {
-        doc.addPage();
-        y = MARGIN;
-        y = tableHead(y);
-      }
-
+    /*
+     * EVERY ROW'S TEXT, WORKED OUT BEFORE ANYTHING IS DRAWN.
+     *
+     * These strings used to be built inside the drawing loop. They are built
+     * here instead because the height of the table has to be known BEFORE the
+     * first row is placed -- that is what decides whether the invoice fits on
+     * one page -- and the height comes from measuring these very strings. One
+     * list, measured and then printed, so what was measured is what is drawn.
+     *
+     * The strings themselves are unchanged: the item name, with the service in
+     * brackets only when two lines share a name, and the defective movement on
+     * a second line only when something was defective.
+     */
+    const rowLabels = invoice.lines.map((line) => {
       /*
        * THE ITEM NAME, AND NOTHING ELSE.
        *
@@ -334,34 +333,192 @@ export function renderInvoicePdf(invoice: GstInvoice): Promise<Buffer> {
        * amount is derived from and must stay that. A line billing 8 of 10
        * pieces would otherwise invite the obvious query with nothing on the
        * document to answer it, so the movement is stated under the item name
-       * instead — the description column already wraps, and `rowHeight` below
-       * is measured from this string, so the row grows to fit rather than
-       * overlapping the next one. No column is added, resized or moved.
+       * instead -- the description column already wraps, and the row height
+       * below is measured from this string, so the row grows to fit rather
+       * than overlapping the next one. No column is added, resized or moved.
        *
        * Only when something WAS defective: an ordinary line renders exactly
        * as it always has.
        */
-      const label =
-        line.defective_quantity > 0
-          ? `${named}
+      return line.defective_quantity > 0
+        ? `${named}
 ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
             `${line.quantity} billable`
-          : named;
+        : named;
+    });
+
+    /**
+     * How a row is sized. `pad` is the breathing space above and below the
+     * text, `minH` the floor for a one-line row.
+     *
+     * COMPACT IS NOT THE DEFAULT. It is used only to save a page, so an
+     * ordinary invoice reads exactly as it did and a long one is tightened
+     * rather than broken in two.
+     */
+    type RowMetric = { font: number; pad: number; minH: number };
+    const ROWS_NORMAL: RowMetric = { font: 8.5, pad: 7, minH: 17 };
+    const ROWS_COMPACT: RowMetric = { font: 7.5, pad: 4, minH: 13 };
+    const ROWS_TIGHT: RowMetric = { font: 7, pad: 2.5, minH: 11 };
+
+    /** Each row's height at a given metric, in the order they are drawn. */
+    const measureRows = (metric: RowMetric): number[] => {
+      doc.font('Helvetica').fontSize(metric.font);
+      return rowLabels.map((label) =>
+        Math.max(metric.minH, doc.heightOfString(label, { width: ITEM_W }) + metric.pad)
+      );
+    };
+
+    const TABLE_HEAD_H = 19;
+    /** The Total band plus the gap under it. */
+    const TOTAL_BAND_H = 30;
+
+    /**
+     * How much room everything BELOW the table needs on its last page.
+     *
+     * Measured rather than guessed. This used to be a flat 250pt reserve,
+     * which was both wrong and the reason invoices broke early: the real
+     * block is taller than 250 on most invoices and shorter on some, so the
+     * table was cut off at a boundary that matched nothing on the page.
+     *
+     * The Acknowledgment strip is deliberately left out. It is already
+     * optional -- it prints only when there is room for it -- so reserving
+     * space for it would cost a page to keep a tear-off slip.
+     */
+    const footerHeight = (): number => {
+      /*
+       * EVERY MEASUREMENT PASSES AN EXPLICIT WIDTH.
+       *
+       * `heightOfString` with no width measures against the room left from
+       * the pen's CURRENT x to the right margin, so the same heading
+       * measured before the table (pen at the left margin) and after it (pen
+       * in the Amount column) came out a line apart. The widths below are
+       * the ones the draw calls themselves use.
+       */
+      doc.font('Helvetica-Bold').fontSize(8.5);
+      const wordsHeadH = doc.heightOfString('Invoice Amount In Words', { width });
       doc.font('Helvetica').fontSize(8.5);
-      const rowHeight = Math.max(17, doc.heightOfString(label, { width: ITEM_W }) + 7);
+      const wordsH = doc.heightOfString(invoice.totals.amount_in_words, { width: width - 230 });
+
+      // The same rows, under the same conditions, as the summary block draws.
+      let summaryH = 15; // Sub Total
+      if (invoice.totals.discount_amount > 0) summaryH += 30; // deduction + taxable
+      summaryH += invoice.totals.intra_state ? 30 : 15; // SGST + CGST, or IGST
+      summaryH += 24; // Total, on its band
+      let h = Math.max(wordsHeadH + 2 + wordsH, summaryH) + 14;
+
+      doc.font('Helvetica-Bold').fontSize(8.5);
+      let termsH = doc.heightOfString('Terms And Conditions', { width });
+      if (invoice.supplier.terms) {
+        doc.font('Helvetica').fontSize(8.5);
+        termsH += 2 + doc.heightOfString(invoice.supplier.terms, { width: width / 2 - 14 });
+      }
+
+      let payToH = 0;
+      if (invoice.supplier.bank_account) {
+        doc.font('Helvetica-Bold').fontSize(8.5);
+        payToH = doc.heightOfString('Pay To:', { width }) + 2;
+        doc.font('Helvetica').fontSize(8.5);
+        const bankLines = [
+          invoice.supplier.bank_name,
+          invoice.supplier.bank_account,
+          invoice.supplier.bank_ifsc,
+          invoice.supplier.bank_holder,
+        ].filter(Boolean).length;
+        payToH += bankLines * doc.heightOfString('Bank Account No.: 0', { width: right - left });
+      }
+
+      // `payToTop` is the terms' bottom plus 10, and the signature block sits
+      // 16 below whichever of the two runs lower.
+      h += termsH + (payToH > 0 ? 10 + payToH : 0) + 16 + SIGNATURE_BLOCK_H;
+      return h;
+    };
+
+    /*
+     * ONE PAGE WHEN ONE PAGE IS POSSIBLE.
+     *
+     * The budget is what is left of this page once the table's heading, the
+     * Total band and the block below it have been accounted for. The rows are
+     * measured at the normal metric first; only if they do not fit is the
+     * compact metric tried, and only if THAT fits is it used. An invoice with
+     * more items than a tightened page can hold still runs onto a second
+     * page -- it just no longer does so at twelve items.
+     */
+    const rowsBudget =
+      doc.page.height - MARGIN - y - TABLE_HEAD_H - TOTAL_BAND_H - footerHeight();
+    const total = (hs: number[]) => hs.reduce((sum, h) => sum + h, 0);
+
+    let rowMetric = ROWS_NORMAL;
+    let rowHeights = measureRows(ROWS_NORMAL);
+    if (total(rowHeights) > rowsBudget) {
+      // The first metric that fits wins, so a page is never tightened
+      // further than it has to be.
+      for (const metric of [ROWS_COMPACT, ROWS_TIGHT]) {
+        const heights = measureRows(metric);
+        if (total(heights) <= rowsBudget) {
+          rowMetric = metric;
+          rowHeights = heights;
+          break;
+        }
+      }
+    }
+    /** True when the whole table is known to fit under the budget above. */
+    const singlePage = total(rowHeights) <= rowsBudget;
+
+    const tableHead = (top: number): number => {
+      doc.rect(left, top, width, TABLE_HEAD_H).fill(BLUE);
+      doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8.5);
+      doc.text('#', col.sn + 5, top + 6);
+      doc.text('Item name', col.item, top + 6);
+      doc.text('Quantity', col.qty, top + 6, { width: 42, align: 'right' });
+      doc.text('Unit', col.unit, top + 6, { width: 38 });
+      // PDFKit's built-in fonts are WinAnsi and have no rupee glyph, so the
+      // currency is stated in the heading instead of printed per amount.
+      doc.text('Price/ unit', col.rate, top + 6, { width: 62, align: 'right' });
+      doc.text('Amount', col.amount, top + 6, { width: 72, align: 'right' });
+      return top + TABLE_HEAD_H;
+    };
+
+    y = tableHead(y);
+
+    /** Where the text sits inside its row — half the padding, as before. */
+    const textPad = rowMetric.pad / 2 + 1.5;
+
+    invoice.lines.forEach((line, index) => {
+      const rowHeight = rowHeights[index];
+
+      /*
+       * A BREAK ONLY WHEN THE TABLE GENUINELY DOES NOT FIT.
+       *
+       * `singlePage` was settled above by measuring every row against the
+       * room this page has, so when it holds there is nothing to test here
+       * and no page can be added. When it does not hold, the rows run to the
+       * bottom margin before carrying over -- the block below the table gets
+       * its own space on the last page from the guard after the Total band --
+       * and a continued table keeps its headings.
+       *
+       * The Total band is counted in, so the row that ends a page can never
+       * leave the band to be written over the margin.
+       */
+      if (!singlePage && y + rowHeight + TOTAL_BAND_H > doc.page.height - MARGIN) {
+        doc.addPage();
+        y = MARGIN;
+        y = tableHead(y);
+      }
+
+      const label = rowLabels[index];
 
       if (index % 2 === 1) {
         doc.rect(left, y, width, rowHeight).fill(ZEBRA);
       }
 
-      doc.fillColor(TEXT).font('Helvetica').fontSize(8.5);
-      doc.text(String(index + 1), col.sn + 5, y + 5);
-      doc.text(label, col.item, y + 5, { width: ITEM_W });
-      doc.text(String(line.quantity), col.qty, y + 5, { width: 42, align: 'right' });
-      doc.text(line.unit, col.unit, y + 5, { width: 38 });
-      doc.text(`${inr(line.rate)}`, col.rate, y + 5, { width: 62, align: 'right' });
+      doc.fillColor(TEXT).font('Helvetica').fontSize(rowMetric.font);
+      doc.text(String(index + 1), col.sn + 5, y + textPad);
+      doc.text(label, col.item, y + textPad, { width: ITEM_W });
+      doc.text(String(line.quantity), col.qty, y + textPad, { width: 42, align: 'right' });
+      doc.text(line.unit, col.unit, y + textPad, { width: 38 });
+      doc.text(`${inr(line.rate)}`, col.rate, y + textPad, { width: 62, align: 'right' });
       // Quantity x Price/ unit — the two columns immediately to its left.
-      doc.text(`${inr(line.amount)}`, col.amount, y + 5, { width: 72, align: 'right' });
+      doc.text(`${inr(line.amount)}`, col.amount, y + textPad, { width: 72, align: 'right' });
 
       y += rowHeight;
       doc.strokeColor(RULE).lineWidth(0.5).moveTo(left, y).lineTo(right, y).stroke();
@@ -387,9 +544,15 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
     doc.text('Total', col.item, y + 5);
     doc.text(String(quantityTotal), col.qty, y + 5, { width: 42, align: 'right' });
     doc.text(inr(invoice.totals.subtotal), col.amount, y + 5, { width: 72, align: 'right' });
-    y += 30;
+    y += TOTAL_BAND_H;
 
-    if (y > doc.page.height - 230) {
+    /*
+     * The block below needs its measured height, not a round number. The flat
+     * 230pt test this replaces moved the whole block to a new page on
+     * invoices where it would have fitted, and left it short on invoices
+     * where 230 was not enough.
+     */
+    if (y + footerHeight() > doc.page.height - MARGIN) {
       doc.addPage();
       y = MARGIN;
     }
@@ -515,7 +678,6 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
      * where a reader expects one, and never leaves a page with a single
      * stranded line on it.
      */
-    const SIGNATURE_BLOCK_H = 68;
     if (y + SIGNATURE_BLOCK_H > doc.page.height - MARGIN) {
       doc.addPage();
       y = MARGIN;

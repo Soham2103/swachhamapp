@@ -65,8 +65,18 @@ function clockOf(iso: string): string {
 export default function SuperAdminTicketInsightScreen() {
   const navigation = useNavigation<any>();
 
-  const [date, setDate] = useState<string>(todayIST());
-  const [picking, setPicking] = useState(false);
+  /*
+   * A RANGE, with a single day as the case where both ends are equal.
+   *
+   * One date was the original control and is still the common question --
+   * "what came in today" -- so From and To start on the same day and the
+   * screen opens exactly as it did. Widening To is what makes it a range;
+   * the server already took `date_from` and `date_to` as two values, so
+   * nothing about the query changed.
+   */
+  const [from, setFrom] = useState<string>(todayIST());
+  const [to, setTo] = useState<string>(todayIST());
+  const [picking, setPicking] = useState<'from' | 'to' | null>(null);
 
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loading, setLoading] = useState(true);
@@ -86,7 +96,7 @@ export default function SuperAdminTicketInsightScreen() {
       else setLoading(true);
       setError('');
       try {
-        const response = await ticketApi.list({ date_from: date, date_to: date, limit: 200 });
+        const response = await ticketApi.list({ date_from: from, date_to: to, limit: 200 });
         setTickets([...(response.data?.tickets ?? [])].sort(SORT_NEWEST_FIRST));
       } catch (e: any) {
         setError(extractErrorMessage(e, 'Could not load tickets for that day.'));
@@ -98,7 +108,7 @@ export default function SuperAdminTicketInsightScreen() {
         setRefreshing(false);
       }
     },
-    [date]
+    [from, to]
   );
 
   useEffect(() => {
@@ -117,7 +127,16 @@ export default function SuperAdminTicketInsightScreen() {
     }));
   }, [tickets]);
 
-  const isToday = date === todayIST();
+  const isToday = from === todayIST() && to === todayIST();
+  const isSingleDay = from === to;
+
+  /** Caught here as well as on the server, so it cannot reach a request. */
+  const rangeError = to < from ? 'The end date cannot be earlier than the start date.' : '';
+
+  /** "29 September 2026" for one day, "1 to 29 September 2026" for a range. */
+  const periodLabel = isSingleDay
+    ? formatLongDateIST(from)
+    : `${formatLongDateIST(from)} to ${formatLongDateIST(to)}`;
 
   return (
     <SafeAreaView style={sa.container} edges={['top']}>
@@ -139,26 +158,55 @@ export default function SuperAdminTicketInsightScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={() => load(true)} />
         }
       >
-        {/* ---- THE DAY ----
+        {/* ---- THE PERIOD ----
             The field-plus-calendar the rest of the admin side uses, so this
-            reads as the same control. maxDate is today: a ticket cannot have
-            been raised on a day that has not happened. */}
-        <Text style={sa.label}>DATE</Text>
-        <TouchableOpacity
-          style={[sa.selectRow, sa.selectRowFilled]}
-          onPress={() => setPicking(true)}
-          accessibilityRole="button"
-          accessibilityLabel={`Showing tickets raised on ${formatLongDateIST(date)}. Tap to choose another day.`}
-        >
-          <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
-          <Text style={[sa.selectValue, local.dateText]}>{formatLongDateIST(date)}</Text>
-          {isToday ? (
-            <View style={local.todayPill}>
-              <Text style={local.todayPillText}>TODAY</Text>
-            </View>
-          ) : null}
-          <Ionicons name="chevron-down" size={18} color={COLORS.TextSecondary} />
-        </TouchableOpacity>
+            reads as the same control. Both ends start on today, so the
+            screen opens on "what came in today" and widening To is what
+            makes it a range. maxDate is today: a ticket cannot have been
+            raised on a day that has not happened. */}
+        <View style={{ flexDirection: 'row', gap: SPACING.sm }}>
+          <View style={sa.flex}>
+            <Text style={sa.label}>FROM</Text>
+            <TouchableOpacity
+              style={[sa.selectRow, sa.selectRowFilled]}
+              onPress={() => setPicking('from')}
+              accessibilityRole="button"
+              accessibilityLabel={`Start date ${formatLongDateIST(from)}. Tap to change.`}
+            >
+              <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+              <Text style={[sa.selectValue, local.dateText]} numberOfLines={1}>
+                {formatLongDateIST(from)}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={sa.flex}>
+            <Text style={sa.label}>TO</Text>
+            <TouchableOpacity
+              style={[
+                sa.selectRow,
+                sa.selectRowFilled,
+                rangeError ? { borderColor: COLORS.Error, borderWidth: 2 } : null,
+              ]}
+              onPress={() => setPicking('to')}
+              accessibilityRole="button"
+              accessibilityLabel={`End date ${formatLongDateIST(to)}. Tap to change.`}
+            >
+              <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+              <Text style={[sa.selectValue, local.dateText]} numberOfLines={1}>
+                {formatLongDateIST(to)}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {rangeError ? (
+          <Text style={[sa.errorText, { marginTop: SPACING.xs }]}>{rangeError}</Text>
+        ) : isToday ? (
+          <View style={[local.todayPill, { alignSelf: 'flex-start', marginTop: SPACING.xs }]}>
+            <Text style={local.todayPillText}>TODAY</Text>
+          </View>
+        ) : null}
 
         {/* Says plainly which day is on screen and what "that day" means,
             because a ticket's date and its status come from different
@@ -203,7 +251,7 @@ export default function SuperAdminTicketInsightScreen() {
 
             {tickets.length === 0 && !error ? (
               <Text style={[sa.empty, { marginTop: SPACING.lg }]}>
-                No tickets were raised on {formatLongDateIST(date)}.
+                No tickets were raised {isSingleDay ? 'on' : 'between'} {periodLabel}.
               </Text>
             ) : (
               tickets.map((t) => {
@@ -256,15 +304,25 @@ export default function SuperAdminTicketInsightScreen() {
 
       {/* The calendar the rest of the app already uses. */}
       <SorterCalendar
-        visible={picking}
-        value={date}
+        visible={picking !== null}
+        value={picking === 'to' ? to : from}
         maxDate={todayIST()}
-        title="Ticket date"
+        title={picking === 'to' ? 'To date' : 'From date'}
         onSelect={(key) => {
-          setDate(key);
-          setPicking(false);
+          if (picking === 'to') {
+            setTo(key);
+          } else {
+            setFrom(key);
+            /*
+             * Moving From past To would leave a range that runs backwards
+             * and shows nothing. Carrying To with it keeps the common case
+             * -- one day -- working with a single tap.
+             */
+            if (key > to) setTo(key);
+          }
+          setPicking(null);
         }}
-        onClose={() => setPicking(false)}
+        onClose={() => setPicking(null)}
       />
     </SafeAreaView>
   );

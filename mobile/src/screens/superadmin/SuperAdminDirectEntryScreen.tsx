@@ -71,6 +71,21 @@ interface EntryItem {
   services: Array<{ service_id: string; service_name: string; price: number }>;
 }
 
+/** The two units an entry line may be measured in. */
+const ENTRY_UNITS = ['Nos', 'Kg'] as const;
+
+/**
+ * Which unit a card starts on.
+ *
+ * The catalogue still carries three spellings -- Nos, Piece and per piece --
+ * and the last two are the same thing as Nos: a count of pieces. They are
+ * folded into Nos so the card opens on the right chip instead of opening on
+ * neither, and only a deliberate tap puts a line on Kg.
+ */
+function defaultUnitFor(itemUnit: string): string {
+  return String(itemUnit ?? '').trim().toLowerCase() === 'kg' ? 'Kg' : 'Nos';
+}
+
 /**
  * "+ Add New Item", shown when the item wanted is not on the list.
  *
@@ -139,6 +154,7 @@ export default function SuperAdminDirectEntryScreen() {
   /** Per item: the typed quantity, and which service was chosen. */
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [chosenService, setChosenService] = useState<Record<string, string>>({});
+  const [chosenUnit, setChosenUnit] = useState<Record<string, string>>({});
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -181,6 +197,7 @@ export default function SuperAdminDirectEntryScreen() {
     if (!preserveEntries) {
       setQuantities({});
       setChosenService({});
+      setChosenUnit({});
     }
     try {
       const rows: BusinessPrice[] = await superAdminApi.getBusinessPrices(businessId, laundryType);
@@ -215,8 +232,10 @@ export default function SuperAdminDirectEntryScreen() {
        * means for the 39% of items that have only one.
        */
       const preset: Record<string, string> = {};
+      const unitPreset: Record<string, string> = {};
       list.forEach((item) => {
         if (item.services.length === 1) preset[item.item_id] = item.services[0].service_id;
+        unitPreset[item.item_id] = defaultUnitFor(item.unit);
       });
 
       if (preserveEntries) {
@@ -241,8 +260,16 @@ export default function SuperAdminDirectEntryScreen() {
           });
           return next;
         });
+        setChosenUnit((prev) => {
+          const next = { ...unitPreset };
+          Object.entries(prev).forEach(([id, unit]) => {
+            if (live.has(id)) next[id] = unit;
+          });
+          return next;
+        });
       } else {
         setChosenService(preset);
+        setChosenUnit(unitPreset);
       }
     } catch (e: any) {
       setError(extractErrorMessage(e, 'Could not load this business’s items.'));
@@ -306,10 +333,16 @@ export default function SuperAdminDirectEntryScreen() {
           if (!Number.isFinite(quantity) || quantity < 1) return null;
           const serviceId = chosenService[item.item_id];
           const service = item.services.find((s) => s.service_id === serviceId);
-          return { item, quantity, service: service || null };
+          const unit = chosenUnit[item.item_id] || defaultUnitFor(item.unit);
+          return { item, quantity, service: service || null, unit };
         })
-        .filter(Boolean) as Array<{ item: EntryItem; quantity: number; service: EntryItem['services'][0] | null }>,
-    [items, quantities, chosenService]
+        .filter(Boolean) as Array<{
+        item: EntryItem;
+        quantity: number;
+        service: EntryItem['services'][0] | null;
+        unit: string;
+      }>,
+    [items, quantities, chosenService, chosenUnit]
   );
 
   const totalPieces = enteredLines.reduce((sum, l) => sum + l.quantity, 0);
@@ -342,6 +375,7 @@ export default function SuperAdminDirectEntryScreen() {
           item_id: l.item.item_id,
           service_id: l.service!.service_id,
           quantity: l.quantity,
+          unit: l.unit,
         })),
       });
 
@@ -533,12 +567,38 @@ export default function SuperAdminDirectEntryScreen() {
             {items.map((item) => {
               const single = item.services.length === 1;
               const chosen = chosenService[item.item_id];
+              const unit = chosenUnit[item.item_id] || defaultUnitFor(item.unit);
               return (
                 <View key={item.item_id} style={styles.row}>
-                  {/* ---- ITEM NAME ---- */}
+                  {/* ---- ITEM NAME + UNIT ----
+                      The unit is no longer a fixed label: a line can be
+                      entered by the piece or by weight, so the catalogue
+                      unit only decides which chip the card opens on. */}
                   <View style={styles.nameCell}>
                     <Text style={styles.itemName} numberOfLines={3}>{item.item_name}</Text>
-                    <Text style={styles.itemMeta}>Unit: {item.unit}</Text>
+                    <View style={styles.unitRow}>
+                      <Text style={styles.itemMeta}>Unit</Text>
+                      {ENTRY_UNITS.map((u) => {
+                        const isSelected = unit === u;
+                        return (
+                          <TouchableOpacity
+                            key={u}
+                            style={[styles.unitChip, isSelected && styles.unitChipSelected]}
+                            onPress={() => setChosenUnit((prev) => ({ ...prev, [item.item_id]: u }))}
+                            activeOpacity={0.7}
+                            accessibilityRole="radio"
+                            accessibilityState={{ selected: isSelected }}
+                            accessibilityLabel={`${u} for ${item.item_name}`}
+                          >
+                            <Text
+                              style={[styles.unitChipText, isSelected && styles.unitChipTextSelected]}
+                            >
+                              {u}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
                   </View>
 
                   {/* ---- QUANTITY ---- */}
@@ -746,6 +806,20 @@ const styles = StyleSheet.create({
   nameCell: { flex: 1, paddingRight: SPACING.xs },
   itemName: { fontSize: 14, fontWeight: '600', color: COLORS.TextPrimary },
   itemMeta: { fontSize: 11, color: COLORS.TextSecondary, marginTop: 2 },
+  unitRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 },
+  unitChip: {
+    minWidth: 34,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderWidth: 1,
+    borderColor: COLORS.Border,
+    borderRadius: BORDER_RADIUS.sm,
+    backgroundColor: COLORS.Surface,
+    alignItems: 'center',
+  },
+  unitChipSelected: { borderColor: COLORS.Primary, backgroundColor: COLORS.Background },
+  unitChipText: { fontSize: 11, color: COLORS.TextSecondary },
+  unitChipTextSelected: { color: COLORS.PrimaryDark, fontWeight: '700' },
   qtyCell: { width: 62, alignItems: 'center' },
   quantityInput: {
     width: 58,

@@ -15,6 +15,7 @@ import SorterCalendar from '../../components/sorter/SorterCalendar';
 import { formatLongDate, toDateKey } from '../../utils/sorterDates';
 import { businessDocumentFileName } from '../../utils/pdfFileName';
 import { freshDownloadTarget } from '../../utils/pdfFile';
+import { runPdfFileAction, PdfFileAction } from './SuperAdminBusinessAccountScreen';
 
 /**
  * Generate GST Invoice, for one business over one period.
@@ -72,6 +73,21 @@ const PERIOD_MODES: Array<{ value: 'CYCLE' | 'DAILY' | 'RANGE'; label: string; h
   { value: 'CYCLE', label: 'Billing cycle', hint: "One of this business's own billing periods" },
   { value: 'DAILY', label: 'Daily', hint: 'One calendar date' },
   { value: 'RANGE', label: 'Date range', hint: 'A start and end date, both included' },
+];
+
+/**
+ * THE FOUR THINGS THAT CAN BE DONE WITH THE INVOICE ONCE IT EXISTS.
+ *
+ * Worded as the Super Admin asked for them. The underlying actions are the
+ * shared `runPdfFileAction` ones, so each behaves exactly as it does for
+ * every other document in the admin side -- Save opens the system folder
+ * picker, which is where Downloads is chosen.
+ */
+const INVOICE_PDF_ACTIONS: Array<{ action: PdfFileAction; icon: string; label: string }> = [
+  { action: 'open', icon: 'eye-outline', label: 'View PDF' },
+  { action: 'print', icon: 'print-outline', label: 'Print PDF' },
+  { action: 'save', icon: 'download-outline', label: 'Save PDF' },
+  { action: 'share', icon: 'share-social-outline', label: 'Share PDF' },
 ];
 
 export default function GstInvoiceModal({
@@ -184,6 +200,12 @@ export default function GstInvoiceModal({
   const reset = () => {
     setPreview(null);
     setError('');
+    /*
+     * The downloaded file belongs to the period, type and deduction it was
+     * built from. Any of those changing makes it the wrong document, so the
+     * four actions go with it rather than acting on a stale invoice.
+     */
+    setBuilt(null);
   };
 
   /*
@@ -249,6 +271,37 @@ export default function GstInvoiceModal({
    * FileSystem does its own request, so the bearer token is attached
    * explicitly — this endpoint is SUPER_ADMIN only.
    */
+  /** The downloaded invoice, once there is one. Cleared whenever the
+   *  period, type or deduction changes, because it is no longer that file. */
+  const [built, setBuilt] = useState<{ uri: string; fileName: string } | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  /**
+   * VIEW, PRINT, SAVE, SHARE -- on the file that was downloaded.
+   *
+   * `runPdfFileAction` is the admin side's one implementation of these, so
+   * the invoice behaves exactly as an order, a report or a profile does.
+   * Save opens the system folder picker, which is where Downloads is
+   * chosen; it is the app's existing save flow rather than a second one.
+   */
+  const runAction = async (action: PdfFileAction) => {
+    if (!built || actionBusy) return;
+    setActionBusy(true);
+    setError('');
+    try {
+      await runPdfFileAction(action, built, {
+        printTempName: 'invoice.pdf',
+        saveName: built.fileName,
+        shareTitle: `${typeLabel} invoice - ${businessName}`,
+        savedMessage: 'The invoice was saved to the folder you chose.',
+      });
+    } catch (e: any) {
+      setError(e?.message || 'Could not complete that action.');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const download = async () => {
     if (!businessId) return;
     setBusy(true);
@@ -303,17 +356,16 @@ export default function GstInvoiceModal({
        */
       onGenerated?.();
 
-      const title = `${typeLabel} invoice — ${businessName}`;
-
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(result.uri, {
-          mimeType: 'application/pdf',
-          dialogTitle: title,
-          UTI: 'com.adobe.pdf',
-        });
-      } else {
-        Alert.alert('Saved', result.uri);
-      }
+      /*
+       * THE FILE IS KEPT, NOT HANDED STRAIGHT TO THE SHARE SHEET.
+       *
+       * Generating used to open sharing immediately, so viewing, printing
+       * or saving all meant going through the share sheet and hoping the
+       * target app did the right thing. The invoice is downloaded ONCE and
+       * the four actions below act on that one file -- the same
+       * `runPdfFileAction` every other document in the admin side uses.
+       */
+      setBuilt({ uri: result.uri, fileName });
     } catch (e: any) {
       setError(e?.message || 'Could not download the document.');
     } finally {
@@ -712,8 +764,41 @@ export default function GstInvoiceModal({
               accessibilityRole="button"
               accessibilityLabel={`Generate the ${typeLabel} invoice PDF`}
             >
-              <Text style={sa.buttonText}>{typeLabel} Invoice (PDF)</Text>
+              <Text style={sa.buttonText}>
+                {built ? `Regenerate ${typeLabel} Invoice` : `${typeLabel} Invoice (PDF)`}
+              </Text>
             </TouchableOpacity>
+
+            {/* ---- WHAT TO DO WITH IT ----
+                Shown once the invoice exists, acting on that one file. The
+                invoice is already on record by this point: downloading is
+                what issues it, so these are four ways to hand over a
+                document rather than four ways to create one. */}
+            {built ? (
+              <View style={{ marginTop: SPACING.sm, gap: SPACING.xs }}>
+                <Text style={sa.cardMeta}>{built.fileName}</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs }}>
+                  {INVOICE_PDF_ACTIONS.map((option) => (
+                    <TouchableOpacity
+                      key={option.action}
+                      style={[
+                        sa.buttonGhost,
+                        { flexGrow: 1, flexBasis: '45%', flexDirection: 'row', gap: 6 },
+                        actionBusy && sa.buttonDisabled,
+                      ]}
+                      onPress={() => runAction(option.action)}
+                      disabled={actionBusy}
+                      accessibilityRole="button"
+                      accessibilityLabel={option.label}
+                    >
+                      <Ionicons name={option.icon as any} size={16} color={COLORS.Primary} />
+                      <Text style={sa.buttonGhostText}>{option.label}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                {actionBusy ? <ActivityIndicator color={COLORS.Primary} /> : null}
+              </View>
+            ) : null}
           </ScrollView>
         </View>
       </View>

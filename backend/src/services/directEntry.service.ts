@@ -36,6 +36,21 @@ import { InvoiceLaundryType, LAUNDRY_TYPE_LABELS } from './gstInvoice.service';
  */
 
 /** One line as the admin picked it on screen. */
+/**
+ * The unit a direct-entry line is counted in.
+ *
+ * Falls back to the item's own unit rather than refusing: an entry made
+ * before the control existed, or one for an item on a legacy unit such as
+ * Piece, must still save. Only the two the setting offers are accepted
+ * from the client, so the control cannot widen what the column holds.
+ */
+function parseLineUnit(chosen: unknown, itemUnit: string): string {
+  const raw = String(chosen ?? '').trim().toLowerCase();
+  if (raw === 'nos') return 'Nos';
+  if (raw === 'kg') return 'Kg';
+  return itemUnit;
+}
+
 export interface DirectEntryLine {
   item_id: string;
   /**
@@ -49,6 +64,17 @@ export interface DirectEntryLine {
    */
   service_id: string;
   quantity: number;
+  /**
+   * How this line is counted: Nos or Kg.
+   *
+   * OPTIONAL, AND THE ITEM'S OWN UNIT WHEN ABSENT. A counter entry is
+   * sometimes taken by weight for an item normally counted in pieces, so
+   * the operator can say which this line was -- but every caller that
+   * predates the control sends nothing and gets exactly what it always
+   * got. The value is stored on the order line, which is a snapshot, so a
+   * later change to the catalogue never restates it.
+   */
+  unit?: string;
 }
 
 export interface DirectEntryResult {
@@ -184,7 +210,9 @@ async function resolveLines(
     if (!Number.isInteger(quantity) || quantity < 1) {
       throw new AppError(`${position}: quantity must be a whole number of at least 1.`, 400);
     }
-    return { itemId, serviceId, quantity };
+    // Carried as given; resolved against the item's own unit below, once
+    // the catalogue row is in hand.
+    return { itemId, serviceId, quantity, unit: line?.unit };
   });
 
   /*
@@ -193,9 +221,18 @@ async function resolveLines(
    * worth stopping a counter entry for. The same item under two DIFFERENT
    * services stays two lines, because it is two different things.
    */
-  const merged = new Map<string, { itemId: string; serviceId: string; quantity: number }>();
+  /*
+   * THE UNIT IS PART OF WHAT MAKES A LINE, so it joins the merge key. Four
+   * shirts by count and two by weight are two different lines and must not
+   * be added into one -- the quantities are not in the same unit, and a
+   * merged "6" would mean nothing.
+   */
+  const merged = new Map<
+    string,
+    { itemId: string; serviceId: string; quantity: number; unit?: unknown }
+  >();
   for (const line of cleaned) {
-    const key = `${line.itemId}:${line.serviceId}`;
+    const key = `${line.itemId}:${line.serviceId}:${String(line.unit ?? '').toLowerCase()}`;
     const found = merged.get(key);
     if (found) found.quantity += line.quantity;
     else merged.set(key, { ...line });
@@ -251,7 +288,10 @@ async function resolveLines(
       category_id: item.category_id ? String(item.category_id) : null,
       item_name: item.name,
       service_id: line.serviceId,
-      unit: item.unit,
+      // The operator's choice for THIS line when there is one, else the
+      // item's own unit. Validated against the two the catalogue offers so
+      // a typed value cannot land in the column.
+      unit: parseLineUnit(line.unit, item.unit),
       weight_kg: weightKg,
       quantity: line.quantity,
       rate,

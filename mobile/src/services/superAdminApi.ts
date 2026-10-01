@@ -1667,7 +1667,14 @@ const superAdminApi = {
       order_time: string;
       laundry_type: LaundryTypeValue;
       order_type: 'standard' | 'quick';
-      items: Array<{ item_id: string; service_id: string; quantity: number }>;
+      /**
+       * `unit` is what the quantity on that line is counted in -- `Nos` or
+       * `Kg`. It is sent per line rather than read from the catalogue
+       * because the same item can be taken by the piece for one order and
+       * by weight for the next; the server falls back to the catalogue
+       * unit when it is absent.
+       */
+      items: Array<{ item_id: string; service_id: string; quantity: number; unit?: string }>;
     }
   ): Promise<DirectEntryResult> => {
     const res = await apiClient.post<ApiResponse<DirectEntryResult>>(
