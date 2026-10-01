@@ -243,8 +243,10 @@ export async function resolveInvoiceNumber(
   from: string,
   to: string,
   laundryType: InvoiceLaundryType | null,
-  opts: { allocate: boolean }
+  /** `custom` keeps an ad-hoc invoice's lookup off the cycle rows. */
+  opts: { allocate: boolean; custom?: boolean }
 ): Promise<{ invoiceNumber: string; serial: number | null }> {
+  const custom = opts.custom === true;
   /*
    * ALREADY ISSUED? THEN IT KEEPS WHAT IT WAS ISSUED UNDER, whatever shape.
    *
@@ -254,7 +256,8 @@ export async function resolveInvoiceNumber(
    * it is never restated as `SWCH/INV/…` because a document has already been
    * sent under the old number and receipts are recorded against it.
    */
-  const existing = await findInvoiceForPeriod(businessId, from, to, laundryType);
+  // An ad-hoc invoice resolves against ad-hoc rows only. See the parameter.
+  const existing = await findInvoiceForPeriod(businessId, from, to, laundryType, custom);
   if (existing) {
     // The business's own number when it has one; the old global serial is
     // what an invoice issued before this scheme reports.
@@ -427,7 +430,22 @@ export async function findInvoiceForPeriod(
   businessId: string,
   from: string,
   to: string,
-  laundryType: InvoiceLaundryType | null
+  laundryType: InvoiceLaundryType | null,
+  /**
+   * AD-HOC AND CYCLE INVOICES NEVER MATCH EACH OTHER.
+   *
+   * A Daily or Date Range invoice sits INSIDE the cycle that contains it, so
+   * without this the containment rule above would adopt it: issue a Daily
+   * for 5 September, bill September monthly afterwards, and the daily row is
+   * rewritten as the monthly invoice and reuses its number -- a document
+   * already sent silently becoming a different one.
+   *
+   * So the two kinds are resolved separately. A cycle invoice looks only at
+   * cycle rows; an ad-hoc invoice looks only at ad-hoc rows, and matches one
+   * EXACTLY rather than by containment, because two different ranges that
+   * happen to overlap are two different documents.
+   */
+  custom: boolean = false
 ): Promise<StoredInvoiceRef | null> {
   const rows = await query<{
     id: number;
@@ -441,7 +459,10 @@ export async function findInvoiceForPeriod(
        FROM business_invoices
       WHERE business_id = ?
         AND ((laundry_type IS NULL AND ? IS NULL) OR laundry_type = ?)
-        AND period_from >= ? AND period_to <= ?
+        AND ${custom ? `billing_cycle = 'CUSTOM'` : `billing_cycle <> 'CUSTOM'`}
+        AND ${custom
+          ? `period_from = ? AND period_to = ?`
+          : `period_from >= ? AND period_to <= ?`}
       ORDER BY exact DESC, last_generated_at DESC, id DESC
       LIMIT 1`,
     [from, to, businessId, laundryType, laundryType, from, to]
@@ -808,6 +829,25 @@ function stateKey(value: string | null | undefined): string {
 }
 
 /**
+ * `2026-09-05` -> `5 Sep 2026`, for a custom period's label.
+ *
+ * Written here rather than imported from `pdfTheme`: that module is the PDF
+ * presentation layer and this is the invoice's own data, so the dependency
+ * would run the wrong way. The short-month style matches the labels
+ * `billingCycle.service` already produces.
+ */
+const LABEL_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+function dayLabel(dateKey: string): string {
+  const [y, m, d] = String(dateKey).split('-');
+  const month = LABEL_MONTHS[Number(m) - 1];
+  return month ? `${Number(d)} ${month} ${y}` : String(dateKey);
+}
+
+/**
  * Builds the invoice for one business over one date range.
  *
  * The range is compared as calendar dates in the business timezone, so an
@@ -850,7 +890,20 @@ export async function buildInvoice(
    * invoice goes through the cycle, which is what keeps one invoice per
    * billing period true.
    */
-  exactPeriod: boolean = false
+  exactPeriod: boolean = false,
+  /**
+   * AN AD-HOC INVOICE FOR EXACTLY THE DATES GIVEN.
+   *
+   * Daily is this with From equal to To; Date Range is this with two
+   * different dates. The window is NOT snapped to the business's cycle --
+   * that is the whole point of the option -- and the invoice is recorded
+   * with cycle CUSTOM so it can never be adopted by, or adopt, a cycle
+   * invoice. See the note on `findInvoiceForPeriod`.
+   *
+   * Everything else is unchanged: the same eligibility, the same line
+   * building, the same GST split, the same document.
+   */
+  customPeriod: boolean = false
 ): Promise<GstInvoice> {
   /*
    * THE PERIOD IS THE BUSINESS'S REGISTERED BILLING CYCLE. ALWAYS.
@@ -891,17 +944,53 @@ export async function buildInvoice(
     anchor = askedFrom;
   }
 
-  const period = await periodForBusiness(businessId, anchor);
+  /*
+   * AN AD-HOC INVOICE NEEDS BOTH ENDS.
+   *
+   * A range has two, and "the period containing this date" is exactly the
+   * behaviour being opted out of, so there is nothing to infer a missing one
+   * from.
+   */
+  if (customPeriod && !explicit) {
+    throw new AppError('A custom-period invoice needs a From and a To date.', 400);
+  }
+
+  /*
+   * The cycle is still read for a CYCLE invoice. An ad-hoc one skips it:
+   * `periodForBusiness` would snap the picked dates to the registered cycle,
+   * which for a Daily invoice means billing the whole month instead of the
+   * day that was asked for.
+   */
+  const period = customPeriod
+    ? null
+    : await periodForBusiness(businessId, anchor);
   /*
    * `exactPeriod` re-renders the dates as given — see the parameter. The cycle
    * and its label still come from the business, because the document names the
    * cycle it was raised under, but they do not move the window.
    */
   const reRender = exactPeriod && explicit;
-  const from = reRender ? String(fromDate).trim() : period.from;
-  const to = reRender ? String(toDate).trim() : period.to;
-  const cycle: BillingCycle | undefined = period.cycle;
-  const periodLabel: string | undefined = reRender ? undefined : period.label;
+
+  /*
+   * THE WINDOW. Ad-hoc uses the picked dates verbatim; a re-render uses the
+   * stored ones; everything else uses the cycle, exactly as before.
+   */
+  const from = customPeriod || reRender ? String(fromDate).trim() : period!.from;
+  const to = customPeriod || reRender ? String(toDate).trim() : period!.to;
+
+  /*
+   * CUSTOM is what keeps this invoice out of cycle matching -- it is stored
+   * on the row and read back by `findInvoiceForPeriod`.
+   */
+  const cycle: BillingCycle | undefined = customPeriod ? 'CUSTOM' : period!.cycle;
+
+  /*
+   * The label the document prints. For a single day that is just the day,
+   * because "5 Sep 2026 to 5 Sep 2026" reads as a mistake.
+   */
+  const periodLabel: string | undefined = customPeriod
+    ? (from === to ? dayLabel(from) : `${dayLabel(from)} to ${dayLabel(to)}`)
+    : reRender ? undefined : period!.label;
 
   /*
    * A RANGE THAT SPANS MORE THAN ONE BILLING PERIOD IS REFUSED, NOT NARROWED.
@@ -918,7 +1007,7 @@ export async function buildInvoice(
    * touches so the next pick is a single one. Nothing is refused when the
    * range sits inside one period, which is every ordinary request.
    */
-  if (explicit && !reRender) {
+  if (explicit && !reRender && !customPeriod) {
     const askedFrom = String(fromDate).trim();
     const askedTo = String(toDate).trim();
     if (askedTo > to) {
@@ -1167,7 +1256,10 @@ export async function buildInvoice(
    * only when it is being issued for the first time.
    */
   const resolved = await resolveInvoiceNumber(
-    String(business.id), from, to, laundryType ?? null, { allocate: issue }
+    String(business.id), from, to, laundryType ?? null,
+    // `custom` keeps an ad-hoc invoice from taking a cycle invoice's number,
+    // and a cycle invoice from taking an ad-hoc one's.
+    { allocate: issue, custom: customPeriod }
   );
   const invoiceNumber = resolved.invoiceNumber;
   const invoiceSerial = resolved.serial;

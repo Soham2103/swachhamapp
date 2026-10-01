@@ -496,8 +496,16 @@ router.get('/businesses/:id/invoice', async (req: Request, res: Response, next: 
     const laundryType = parseLaundryType(req.query.laundry_type);
     // The deduction the operator typed, if any. Absent means none, which is
     // what every caller that predates the field sends.
+    /*
+     * `period_mode=custom` bills exactly the dates given -- Daily (one date
+     * on both ends) and Date Range. Absent, the dates resolve to the
+     * business's registered cycle exactly as they always have, so every
+     * existing caller is unaffected.
+     */
+    const custom = String(req.query.period_mode ?? '').toLowerCase() === 'custom';
     const invoice = await buildInvoice(
-      req.params.id, req.query.from, req.query.to, laundryType, req.query.discount_percent
+      req.params.id, req.query.from, req.query.to, laundryType,
+      req.query.discount_percent, false, false, custom
     );
     sendSuccess(res, invoice, 'Invoice generated');
   } catch (error) {
@@ -520,8 +528,10 @@ router.get('/businesses/:id/invoice.pdf', async (req: Request, res: Response, ne
      * invoice on record, so it is also what takes a serial from the global
      * sequence. The preview endpoint above deliberately does not.
      */
+    const custom = String(req.query.period_mode ?? '').toLowerCase() === 'custom';
     const invoice = await buildInvoice(
-      req.params.id, req.query.from, req.query.to, laundryType, req.query.discount_percent, true
+      req.params.id, req.query.from, req.query.to, laundryType,
+      req.query.discount_percent, true, false, custom
     );
     const pdf = await renderInvoicePdf(invoice);
 

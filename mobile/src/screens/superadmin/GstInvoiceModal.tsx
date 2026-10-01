@@ -60,6 +60,20 @@ export const LAUNDRY_TYPES: Array<{ value: LaundryTypeValue; label: string; icon
   { value: 'guest', label: 'Guest Laundry', icon: 'person' },
 ];
 
+/**
+ * HOW THE INVOICE'S PERIOD IS CHOSEN.
+ *
+ * Billing cycle is the existing behaviour and the default. The other two
+ * bill exactly the dates picked, for a settlement that does not line up
+ * with the business's cycle; the server records those as CUSTOM so they
+ * stay separate from cycle invoices.
+ */
+const PERIOD_MODES: Array<{ value: 'CYCLE' | 'DAILY' | 'RANGE'; label: string; hint: string }> = [
+  { value: 'CYCLE', label: 'Billing cycle', hint: "One of this business's own billing periods" },
+  { value: 'DAILY', label: 'Daily', hint: 'One calendar date' },
+  { value: 'RANGE', label: 'Date range', hint: 'A start and end date, both included' },
+];
+
 export default function GstInvoiceModal({
   visible,
   businessId,
@@ -93,6 +107,17 @@ export default function GstInvoiceModal({
    * which. The dates still travel to the server unchanged, so nothing about
    * how an invoice is built or numbered changes.
    */
+  /**
+   * HOW THE PERIOD IS CHOSEN.
+   *
+   * 'CYCLE' is the existing behaviour and the default -- pick one of the
+   * business's own billing periods. The other two bill exactly the dates
+   * picked, which is NOT a cycle period, so the server records them with
+   * cycle CUSTOM and they can never be adopted by (or adopt) a cycle
+   * invoice. See findInvoiceForPeriod.
+   */
+  const [mode, setMode] = useState<'CYCLE' | 'DAILY' | 'RANGE'>('CYCLE');
+
   const [periods, setPeriods] = useState<BillingPeriod[]>([]);
   const [periodsError, setPeriodsError] = useState('');
   const [loadingPeriods, setLoadingPeriods] = useState(false);
@@ -132,6 +157,29 @@ export default function GstInvoiceModal({
   const discountPercent = discount.trim() === '' ? 0 : Number(discount);
   const discountValid =
     Number.isFinite(discountPercent) && discountPercent >= 0 && discountPercent <= 100;
+
+  /*
+   * BOTH DATES PRESENT, AND THE END NOT BEFORE THE START.
+   *
+   * Checked here as well as on the server: the server refuses it too, but
+   * catching it in the sheet means an impossible range cannot reach the
+   * button, let alone produce an invoice. Dates are YYYY-MM-DD so a string
+   * comparison is a date comparison -- no parsing, and so no timezone.
+   *
+   * Only the range mode can be wrong this way: Daily uses one date for both
+   * ends, and a cycle period comes from the server already formed.
+   */
+  const rangeError =
+    mode === 'RANGE'
+      ? !from || !to
+        ? 'Choose both a start and an end date.'
+        : to < from
+          ? 'The end date cannot be earlier than the start date.'
+          : ''
+      : '';
+
+  /** Everything the Generate buttons depend on, named once. */
+  const canGenerate = discountValid && !rangeError;
 
   const reset = () => {
     setPreview(null);
@@ -183,7 +231,8 @@ export default function GstInvoiceModal({
     setBusy(true);
     setError('');
     try {
-      setPreview(await superAdminApi.getInvoice(businessId, from, to, laundryType, discountPercent));
+      setPreview(await superAdminApi.getInvoice(
+        businessId, from, to, laundryType, discountPercent, mode !== 'CYCLE'));
     } catch (e: any) {
       setPreview(null);
       setError(e?.response?.data?.message || e.message || 'Could not build the invoice.');
@@ -206,7 +255,8 @@ export default function GstInvoiceModal({
     setError('');
     try {
       const headers = await superAdminApi.authHeader();
-      const url = superAdminApi.invoicePdfUrl(businessId, from, to, laundryType, discountPercent);
+      const url = superAdminApi.invoicePdfUrl(
+        businessId, from, to, laundryType, discountPercent, mode !== 'CYCLE');
       /*
        * THE NAME THE USER ACTUALLY GETS.
        *
@@ -341,6 +391,106 @@ export default function GstInvoiceModal({
               })}
             </View>
 
+            {/* HOW THE PERIOD IS PICKED.
+                Billing cycle is the existing behaviour and stays the
+                default. Daily and Date Range bill exactly what is chosen --
+                useful for a one-off settlement that does not line up with
+                the business's cycle. */}
+            <Text style={sa.label}>PERIOD TYPE</Text>
+            <View style={{ flexDirection: 'row', gap: SPACING.xs }}>
+              {PERIOD_MODES.map((option) => {
+                const on = mode === option.value;
+                return (
+                  <TouchableOpacity
+                    key={option.value}
+                    style={[sa.tab, on && sa.tabActive, { flex: 1 }]}
+                    onPress={() => {
+                      setMode(option.value);
+                      /*
+                       * Switching mode changes what the dates MEAN, so the
+                       * preview is dropped -- it belongs to the window it
+                       * was fetched for. Daily collapses To onto From so the
+                       * one date shown is the one billed.
+                       */
+                      if (option.value === 'DAILY') setTo(from);
+                      reset();
+                    }}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: on }}
+                    accessibilityLabel={option.hint}
+                  >
+                    <Text style={[sa.tabText, on && sa.tabTextActive]}>{option.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {mode === 'DAILY' && (
+              <>
+                <Text style={sa.label}>DATE</Text>
+                <TouchableOpacity
+                  style={[sa.input, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}
+                  onPress={() => setPicking('from')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Invoice date: ${formatLongDate(from)}. Tap to change.`}
+                >
+                  <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+                  <Text style={{ color: COLORS.TextPrimary, fontFamily: TYPOGRAPHY.fontFamily }}>
+                    {formatLongDate(from)}
+                  </Text>
+                </TouchableOpacity>
+                <Text style={sa.cardMeta}>
+                  Only eligible orders from this one date are billed.
+                </Text>
+              </>
+            )}
+
+            {mode === 'RANGE' && (
+              <>
+                <Text style={sa.label}>FROM</Text>
+                <TouchableOpacity
+                  style={[sa.input, { flexDirection: 'row', alignItems: 'center', gap: 8 }]}
+                  onPress={() => setPicking('from')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Start date: ${formatLongDate(from)}. Tap to change.`}
+                >
+                  <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+                  <Text style={{ color: COLORS.TextPrimary, fontFamily: TYPOGRAPHY.fontFamily }}>
+                    {formatLongDate(from)}
+                  </Text>
+                </TouchableOpacity>
+
+                <Text style={sa.label}>TO</Text>
+                <TouchableOpacity
+                  style={[
+                    sa.input,
+                    { flexDirection: 'row', alignItems: 'center', gap: 8 },
+                    rangeError ? { borderColor: COLORS.Error, borderWidth: 2 } : null,
+                  ]}
+                  onPress={() => setPicking('to')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`End date: ${formatLongDate(to)}. Tap to change.`}
+                >
+                  <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+                  <Text style={{ color: COLORS.TextPrimary, fontFamily: TYPOGRAPHY.fontFamily }}>
+                    {formatLongDate(to)}
+                  </Text>
+                </TouchableOpacity>
+
+                {/* Caught here as well as on the server, so an impossible
+                    range cannot even reach the button. */}
+                {rangeError ? (
+                  <Text style={[sa.errorText, { marginTop: SPACING.xs }]}>{rangeError}</Text>
+                ) : (
+                  <Text style={sa.cardMeta}>
+                    Both dates are included in the invoice.
+                  </Text>
+                )}
+              </>
+            )}
+
+            {mode === 'CYCLE' && (
+            <>
             {/* WHICH BILLING PERIOD. One invoice covers one billing cycle, so
                 the choice is a cycle, not a range — every row here is exactly
                 one invoice, drawn from the cycle registered against this
@@ -422,6 +572,8 @@ export default function GstInvoiceModal({
                   Both dates must fall inside one billing period of this business's cycle.
                 </Text>
               </>
+            )}
+            </>
             )}
 
             {/* THE DEDUCTION, taken off the subtotal before GST is charged.
@@ -540,9 +692,9 @@ export default function GstInvoiceModal({
             )}
 
             <TouchableOpacity
-              style={[sa.button, (busy || !discountValid) && sa.buttonDisabled]}
+              style={[sa.button, (busy || !canGenerate) && sa.buttonDisabled]}
               onPress={loadPreview}
-              disabled={busy || !discountValid}
+              disabled={busy || !canGenerate}
             >
               {busy ? <ActivityIndicator color={COLORS.Surface} />
                     : <Text style={sa.buttonText}>Preview totals</Text>}
@@ -553,10 +705,10 @@ export default function GstInvoiceModal({
               style={[
                 sa.button,
                 { backgroundColor: COLORS.PrimaryDark },
-                (busy || !discountValid) && sa.buttonDisabled,
+                (busy || !canGenerate) && sa.buttonDisabled,
               ]}
               onPress={() => download()}
-              disabled={busy || !discountValid}
+              disabled={busy || !canGenerate}
               accessibilityRole="button"
               accessibilityLabel={`Generate the ${typeLabel} invoice PDF`}
             >
@@ -572,10 +724,21 @@ export default function GstInvoiceModal({
         value={picking === 'to' ? to : from}
         // Nothing can be billed for a day that has not happened.
         maxDate={today}
-        title={picking === 'to' ? 'To date' : 'From date'}
+        title={
+          mode === 'DAILY' ? 'Invoice date' : picking === 'to' ? 'To date' : 'From date'
+        }
         onSelect={(key) => {
-          if (picking === 'to') setTo(key);
-          else setFrom(key);
+          if (picking === 'to') {
+            setTo(key);
+          } else {
+            setFrom(key);
+            /*
+             * DAILY MOVES BOTH ENDS. The window is one day, so leaving To
+             * behind would bill from the new date to the old one -- a range
+             * the operator never chose, and in Daily mode cannot even see.
+             */
+            if (mode === 'DAILY') setTo(key);
+          }
           setPicking(null);
           reset();
         }}

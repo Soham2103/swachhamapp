@@ -157,11 +157,20 @@ export async function recordInvoice(
   const businessId = invoice.customer.id;
   const laundryType = invoice.laundry_type ?? null;
 
+  /*
+   * AN AD-HOC INVOICE LOOKS ONLY AT AD-HOC ROWS.
+   *
+   * Without this the row written for a Daily or Date Range invoice would be
+   * found by the cycle invoice that contains it and overwritten -- the
+   * document already sent becoming a different one. The cycle on the
+   * invoice being recorded is what says which kind it is.
+   */
   const existing = await findInvoiceForPeriod(
     businessId,
     invoice.period.from,
     invoice.period.to,
-    laundryType
+    laundryType,
+    cycle === 'CUSTOM'
   );
   const existingId: number | null = existing ? existing.id : null;
 

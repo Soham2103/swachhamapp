@@ -1249,12 +1249,19 @@ const superAdminApi = {
     to: string,
     laundryType?: LaundryTypeValue | null,
     /** Percentage off the subtotal before GST. Omitted or 0 sends nothing. */
-    discountPercent?: number | null
+    discountPercent?: number | null,
+    /**
+     * Bill EXACTLY these dates instead of resolving them to the business's
+     * billing cycle. Daily sends the same date twice; Date Range sends two.
+     * Omitted, the dates behave exactly as they always have.
+     */
+    customPeriod?: boolean
   ): string =>
     `${API_BASE_URL}/api/super-admin/businesses/${businessId}/invoice.pdf` +
     `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` +
     (laundryType ? `&laundry_type=${encodeURIComponent(laundryType)}` : '') +
-    (discountPercent ? `&discount_percent=${encodeURIComponent(String(discountPercent))}` : ''),
+    (discountPercent ? `&discount_percent=${encodeURIComponent(String(discountPercent))}` : '') +
+    (customPeriod ? '&period_mode=custom' : ''),
 
   /**
    * The day-wise item quantity sheet that accompanies the invoice.
@@ -1323,7 +1330,9 @@ const superAdminApi = {
     to: string,
     laundryType?: LaundryTypeValue | null,
     /** Percentage off the subtotal before GST. Omitted or 0 sends nothing. */
-    discountPercent?: number | null
+    discountPercent?: number | null,
+    /** See `invoicePdfUrl`. The preview and the PDF must agree on the window. */
+    customPeriod?: boolean
   ): Promise<any> => {
     const response = await apiClient.get(
       `/api/super-admin/businesses/${businessId}/invoice`,
@@ -1333,6 +1342,7 @@ const superAdminApi = {
           to,
           ...(laundryType ? { laundry_type: laundryType } : {}),
           ...(discountPercent ? { discount_percent: discountPercent } : {}),
+          ...(customPeriod ? { period_mode: 'custom' } : {}),
         },
       }
     );

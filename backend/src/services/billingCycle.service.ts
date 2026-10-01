@@ -35,6 +35,24 @@ export const BILLING_CYCLES = [
   'QUARTERLY',
   'HALF_YEARLY',
   'YEARLY',
+  /*
+   * AD-HOC, AND NOT A CYCLE AT ALL.
+   *
+   * A Daily or Date Range invoice covers exactly the dates the operator
+   * picked. It is not a period any cycle defines, so it is marked as its own
+   * kind and kept OUT of cycle matching -- see the note on
+   * `findInvoiceForPeriod`. Without that it would be adopted by the cycle
+   * invoice that contains it: issue a Daily for 5 September, bill September
+   * monthly afterwards, and the daily row would be rewritten as the monthly
+   * one, reusing its number. A document already sent would silently become a
+   * different document.
+   *
+   * No migration was needed: `business_invoices.billing_cycle` is a
+   * varchar. `businesses.billing_cycle` is an enum and is NOT extended,
+   * because a business is never REGISTERED on this -- it is a property of
+   * one invoice, not of an account.
+   */
+  'CUSTOM',
 ] as const;
 
 export type BillingCycle = (typeof BILLING_CYCLES)[number];
@@ -50,6 +68,8 @@ export const BILLING_CYCLE_LABELS: Record<BillingCycle, string> = {
   QUARTERLY: 'Quarterly',
   HALF_YEARLY: 'Half-Yearly',
   YEARLY: 'Yearly',
+  // Shown on an invoice raised for picked dates rather than a cycle.
+  CUSTOM: 'Custom period',
 };
 
 /**
@@ -245,6 +265,20 @@ export function periodFor(cycle: BillingCycle, onDate: string): BillingPeriod {
         to: key(y, 12, 31),
         label: `${y}`,
       };
+
+    case 'CUSTOM':
+      /*
+       * A CUSTOM PERIOD CANNOT BE DERIVED FROM A DATE. It IS the two dates
+       * the operator picked, so there is nothing to look up -- the caller
+       * supplies the window rather than asking for it. Reaching here means
+       * something tried to resolve an ad-hoc invoice through the cycle
+       * machinery, which is the one path that must not happen: it would
+       * snap the picked dates to a cycle and bill the wrong window.
+       */
+      throw new AppError(
+        'A custom-period invoice is defined by its own dates and has no billing cycle to derive.',
+        400
+      );
 
     default: {
       // Exhaustive: adding a cycle without handling it fails to compile.
