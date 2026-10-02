@@ -1,11 +1,12 @@
 import PDFDocument from 'pdfkit';
-import { GstInvoice } from './gstInvoice.service';
+import { GstInvoice, amountInWords } from './gstInvoice.service';
 import {
   THEME,
   LOGO_SIZE,
   logoPath,
   drawPageWatermark,
   inr,
+  inrWhole,
   dmy,
   periodFileNamePart,
   safeFileNamePart,
@@ -119,6 +120,18 @@ export function renderInvoicePdf(invoice: GstInvoice): Promise<Buffer> {
     const right = doc.page.width - MARGIN;
     const width = right - left;
     const mid = left + width / 2;
+
+    /*
+     * THE TOTAL IN WORDS, WRITTEN FROM THE ROUNDED FIGURE.
+     *
+     * The Total row prints whole rupees, so the words have to say whole
+     * rupees too -- a document reading "1,801" beside "Eighteen Hundred
+     * Rupees and Sixty Eight Paisa" contradicts itself about the one number
+     * that matters. Built here rather than read from
+     * `invoice.totals.amount_in_words`, which keeps the paise because the
+     * stored amount does; nothing about that figure changes.
+     */
+    const amountWords = amountInWords(Math.round(invoice.totals.grand_total));
 
     // =================================================================
     // HEADER — company block, with the title on the band
@@ -397,7 +410,7 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
       doc.font('Helvetica-Bold').fontSize(8.5);
       const wordsHeadH = doc.heightOfString('Invoice Amount In Words', { width });
       doc.font('Helvetica').fontSize(8.5);
-      const wordsH = doc.heightOfString(invoice.totals.amount_in_words, { width: width - 230 });
+      const wordsH = doc.heightOfString(amountWords, { width: width - 230 });
 
       // The same rows, under the same conditions, as the summary block draws.
       let summaryH = 15; // Sub Total
@@ -569,7 +582,7 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
     doc.fillColor(BLUE).font('Helvetica-Bold').fontSize(8.5)
       .text('Invoice Amount In Words', left, y);
     doc.fillColor(TEXT).font('Helvetica').fontSize(8.5)
-      .text(invoice.totals.amount_in_words, left, doc.y + 2, { width: width - 230 });
+      .text(amountWords, left, doc.y + 2, { width: width - 230 });
 
     let summaryY = summaryTop;
     const summaryRow = (label: string, value: string, strong = false) => {
@@ -608,7 +621,7 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
     } else {
       summaryRow(`IGST@${invoice.totals.gst_rate.toFixed(1)}%`, inr(invoice.totals.igst));
     }
-    summaryRow('Total', inr(invoice.totals.grand_total), true);
+    summaryRow('Total', inrWhole(invoice.totals.grand_total), true);
 
     y = Math.max(doc.y, summaryY) + 14;
 
@@ -728,7 +741,9 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
       doc.font('Helvetica').fontSize(8.5)
         .text(`Invoice No. : ${invoice.invoice_number_display}`, mid + 10, doc.y)
         .text(`Invoice Date : ${dmy(invoice.invoice_date)}`, mid + 10, doc.y)
-        .text(`Invoice Amount : ${inr(invoice.totals.grand_total)}`, mid + 10, doc.y);
+        // The same rounded figure the Total row prints. The strip is torn off
+        // and signed as a receipt for that amount, so the two cannot differ.
+        .text(`Invoice Amount : ${inrWhole(invoice.totals.grand_total)}`, mid + 10, doc.y);
 
       doc.fillColor(MUTED).fontSize(8)
         .text("Receiver's Seal & Sign", mid + 10, doc.y + 14, {

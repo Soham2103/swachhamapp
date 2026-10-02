@@ -202,6 +202,27 @@ export function inr(value: number): string {
   return `${value < 0 ? '-' : ''}${grouped}.${paise}`;
 }
 
+/**
+ * The TOTAL, as a whole number of rupees: 1800.68 -> "1,801".
+ *
+ * ONLY FOR THE FINAL PAYABLE FIGURE. Every other amount on a document --
+ * line amounts, the sub total, the deduction, the GST rows -- keeps its
+ * paise through `inr`, because they are the parts the total is made of and
+ * rounding them would leave a column that does not add up to what it says.
+ *
+ * NOTHING IS RECOMPUTED FROM THIS. It is a way of printing the total, not a
+ * new total: the stored amount, the amount a payment is recorded against and
+ * every figure in the API are untouched, so the rounding cannot drift into a
+ * balance.
+ */
+export function inrWhole(value: number): string {
+  const whole = String(Math.abs(Math.round(value)));
+  const last3 = whole.slice(-3);
+  const rest = whole.slice(0, -3);
+  const grouped = rest ? `${rest.replace(/\B(?=(\d{2})+(?!\d))/g, ',')},${last3}` : last3;
+  return `${value < 0 ? '-' : ''}${grouped}`;
+}
+
 /** "2026-08-21" -> "21-08-2026", the format the documents print. */
 export function dmy(iso: string): string {
   const [y, m, d] = iso.split('-');

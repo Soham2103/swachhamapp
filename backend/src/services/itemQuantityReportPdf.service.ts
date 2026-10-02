@@ -8,6 +8,7 @@ import {
   logoPath,
   drawPageWatermark,
   inr,
+  inrWhole,
   dmy,
   periodFileNamePart,
   safeFileNamePart,
@@ -744,8 +745,12 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
         // No total under Rate: a column of prices does not add up to
         // anything, and a figure there would invite being read as one.
         figure(EMPTY, closingX + TOTAL_W, y + 6, RATE_W - 6, 8.5, true);
+        // THE TOTAL, IN WHOLE RUPEES, the way the invoice prints its own.
+        // The Amount column above keeps its paise: those are the parts this
+        // is the sum of, and rounding them would leave a column that does
+        // not add up to the figure under it.
         figure(
-          inr(report.amount_total),
+          inrWhole(report.amount_total),
           closingX + TOTAL_W + RATE_W, y + 6, AMOUNT_W - 6, 8.5, true
         );
       }
