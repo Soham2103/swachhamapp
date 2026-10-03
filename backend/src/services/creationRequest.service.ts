@@ -80,9 +80,29 @@ function requireText(value: unknown, label: string, max = 255): string {
   return out;
 }
 
-/** Strips +91 / 0 / spaces / dashes, then checks the ten digits. */
+/**
+ * Strips +91 / 0 / spaces / dashes, then checks the ten digits.
+ *
+ * THE LENGTH CHECKS ARE THE POINT. `91` is stripped only from a twelve-digit
+ * number and `0` only from an eleven-digit one, because in a ten-digit number
+ * those digits are part of the number itself. This stripped them from any
+ * number that happened to start with them, which turned the perfectly
+ * ordinary `9123456789` into `23456789` -- so the Business Head on a
+ * registration was told their own mobile number was not a valid one, while
+ * every number starting 6-8 went through and the fault read as bad data
+ * rather than as a bug. `+91` is a country code wherever it appears, since
+ * the `+` says so outright.
+ *
+ * This is the rule `businessContact.service` and `auth.service` already
+ * apply. All of them have to agree, or a number would be registered under
+ * one spelling and looked up under another.
+ */
 export function normaliseMobile(value: unknown, label = 'Mobile number'): string {
-  const digits = text(value).replace(/[\s\-()]/g, '').replace(/^\+?91/, '').replace(/^0/, '');
+  const cleaned = text(value).replace(/[\s\-()]/g, '');
+  let digits = cleaned;
+  if (cleaned.startsWith('+91')) digits = cleaned.slice(3);
+  else if (cleaned.startsWith('91') && cleaned.length === 12) digits = cleaned.slice(2);
+  else if (cleaned.startsWith('0') && cleaned.length === 11) digits = cleaned.slice(1);
   if (!MOBILE_PATTERN.test(digits)) {
     throw new AppError(`${label} must be a valid 10-digit Indian mobile number.`, 400);
   }

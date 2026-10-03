@@ -276,7 +276,21 @@ export default function CheckoutScreen({ navigation }: any) {
     if (manualLine.trim().length < 5) return 'Enter the flat, building or street.';
     if (!manualCity.trim()) return 'Enter the city.';
     if (!/^[1-9][0-9]{5}$/.test(manualPincode.trim())) return 'Enter a valid 6-digit PIN code.';
-    const mobile = manualContactMobile.trim().replace(/[\s-]/g, '').replace(/^(\+?91)/, '');
+    /*
+     * `91` IS A COUNTRY CODE ON A TWELVE-DIGIT NUMBER AND PART OF THE NUMBER
+     * ON A TEN-DIGIT ONE. This stripped it from either, so `9123456789` was
+     * cut to `23456789` and refused, while every number starting 6-8 went
+     * through. The length gates are what tell the two cases apart; `+91` is
+     * a country code wherever it appears, since the `+` says so. Same rule
+     * the server applies in `manualAddress.service`, so the form and the
+     * server cannot disagree about what is valid.
+     */
+    const typed = manualContactMobile.trim().replace(/[\s\-()]/g, '');
+    const mobile =
+      typed.startsWith('+91') ? typed.slice(3)
+        : typed.startsWith('91') && typed.length === 12 ? typed.slice(2)
+          : typed.startsWith('0') && typed.length === 11 ? typed.slice(1)
+            : typed;
     // Optional — but a WRONG number is worse than none: the rider rings it,
     // gets nobody, and never thinks to try the account's own number.
     if (mobile && !/^[6-9][0-9]{9}$/.test(mobile)) {

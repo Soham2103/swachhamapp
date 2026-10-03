@@ -66,6 +66,27 @@ const PINCODE = /^[1-9][0-9]{5}$/;
 /** Ten digits beginning 6-9: the shape every Indian mobile number has. */
 const MOBILE = /^[6-9][0-9]{9}$/;
 
+/**
+ * A typed number reduced to its ten national digits.
+ *
+ * THE LENGTH CHECKS ARE THE POINT. `91` is a country code on a twelve-digit
+ * number and the first two digits of the number itself on a ten-digit one.
+ * This used to strip it from either, which turned the perfectly ordinary
+ * `9123456789` into `23456789` and refused it at checkout, while every
+ * number starting 6-8 went through. `+91` is a country code wherever it
+ * appears, since the `+` says so outright.
+ *
+ * The same rule `businessContact.service`, `creationRequest.service` and
+ * `auth.service` apply, so a number accepted here is accepted there too.
+ */
+function nationalNumber(value: string): string {
+  const cleaned = value.replace(/[\s\-()]/g, '');
+  if (cleaned.startsWith('+91')) return cleaned.slice(3);
+  if (cleaned.startsWith('91') && cleaned.length === 12) return cleaned.slice(2);
+  if (cleaned.startsWith('0') && cleaned.length === 11) return cleaned.slice(1);
+  return cleaned;
+}
+
 /** Trimmed, capped to the column's width, and empty means absent. */
 function text(value: unknown, maxLength: number): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
@@ -171,7 +192,7 @@ export function parseManualAddress(input: unknown): ManualAddress {
    * nobody, and never thinks to look for the account holder's.
    */
   const contactMobile = optional(raw.contact_mobile ?? raw.contactMobile, 20);
-  if (contactMobile && !MOBILE.test(contactMobile.replace(/[\s-]/g, '').replace(/^(\+?91)/, ''))) {
+  if (contactMobile && !MOBILE.test(nationalNumber(contactMobile))) {
     throw new AppError('Please enter a valid 10-digit contact number, or leave it blank.', 400);
   }
 
