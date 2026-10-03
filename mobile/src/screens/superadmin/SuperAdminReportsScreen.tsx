@@ -56,6 +56,16 @@ export default function SuperAdminReportsScreen({ navigation }: any) {
           subtitle="B2B and B2C, by month, quarter, half-year or financial year"
           onPress={() => navigation.navigate('SuperAdminGstReport')}
         />
+
+        {/* REGISTERED USER: who is on the system rather than what they were
+            billed. A register, so it carries no period — which is why it
+            sits beside the others rather than inside any of them. */}
+        <ReportCard
+          icon="people-outline"
+          title="REGISTERED USER"
+          subtitle="Every business user, B2B and B2C, as a PDF or Excel"
+          onPress={() => navigation.navigate('SuperAdminRegisteredUsers')}
+        />
       </ScrollView>
     </SafeAreaView>
   );

@@ -245,6 +245,7 @@ import SuperAdminBusinessAccountScreen from '../screens/superadmin/SuperAdminBus
 import SuperAdminDirectEntryScreen from '../screens/superadmin/SuperAdminDirectEntryScreen';
 import SuperAdminTicketInsightScreen from '../screens/superadmin/SuperAdminTicketInsightScreen';
 import SuperAdminGstReportScreen from '../screens/superadmin/SuperAdminGstReportScreen';
+import SuperAdminRegisteredUsersScreen from '../screens/superadmin/SuperAdminRegisteredUsersScreen';
 import SuperAdminEditBusinessScreen from '../screens/superadmin/SuperAdminEditBusinessScreen';
 /* SuperAdminCreateBusinessScreen and SuperAdminCreateRiderScreen are gone.
    A Super Admin no longer creates a business or a rider: a Manager raises a
@@ -753,6 +754,13 @@ function SuperAdminStack() {
       {/* GST Report: a read of issued invoices for a financial period.
           Registered HERE and nowhere else, so the stack restricts it. */}
       <Stack.Screen name="SuperAdminGstReport" component={SuperAdminGstReportScreen} />
+      {/* Registered User: the register of businesses on the system, as a
+          PDF or a spreadsheet. Registered HERE and nowhere else, so the
+          stack itself is what restricts it to the Super Admin. */}
+      <Stack.Screen
+        name="SuperAdminRegisteredUsers"
+        component={SuperAdminRegisteredUsersScreen}
+      />
       {/* Order Requests: the MANAGER'S OWN SCREEN, registered here too.
           The same component, so the request details and the acceptance
           flow are identical for both roles by construction rather than by

@@ -1174,6 +1174,33 @@ export interface GstReport {
   supplier_state: string;
 }
 
+/**
+ * ONE REGISTERED BUSINESS USER, as the register lists them.
+ *
+ * Every field is a string and an empty one reads as `-`: the server decides
+ * that, so the screen, the PDF and the spreadsheet show the same dash in the
+ * same place rather than each inventing its own blank.
+ */
+export interface RegisteredUserRow {
+  registration_type: string;
+  establishment_name: string;
+  legal_name: string;
+  contact_name: string;
+  contact_mobile: string;
+  alternative_name: string;
+  alternative_mobile: string;
+  designation: string;
+  email: string;
+  gst_number: string;
+}
+
+export interface RegisteredUserReport {
+  rows: RegisteredUserRow[];
+  counts: { total: number; b2b: number; b2c: number };
+  /** The day the snapshot was taken, YYYY-MM-DD. */
+  generated_on: string;
+}
+
 /** Only the keys the chosen period actually uses, so no stray month on a FY. */
 function gstReportParams(q: GstReportQuery): Record<string, string> {
   const out: Record<string, string> = {
@@ -2167,6 +2194,27 @@ const superAdminApi = {
 
   gstReportXlsxUrl: (params: GstReportQuery): string =>
     `${API_BASE_URL}/api/super-admin/gst-report.xlsx?${gstReportQueryString(params)}`,
+
+  /**
+   * REGISTERED USERS — every business on the system, B2B and B2C.
+   *
+   * A register rather than a figure, so it takes no period: it is whatever
+   * is on file at the moment it is asked for. The three calls below are one
+   * report in three representations, built by one service, so the count on
+   * the screen and the rows in the two files cannot disagree.
+   */
+  getRegisteredUserReport: async (): Promise<RegisteredUserReport> => {
+    const res = await apiClient.get<ApiResponse<RegisteredUserReport>>(
+      '/api/super-admin/reports/registered-users'
+    );
+    return res.data.data;
+  },
+
+  registeredUserPdfUrl: (): string =>
+    `${API_BASE_URL}/api/super-admin/reports/registered-users.pdf`,
+
+  registeredUserXlsxUrl: (): string =>
+    `${API_BASE_URL}/api/super-admin/reports/registered-users.xlsx`,
 
   /**
    * The Business Profile PDF for ONE business.

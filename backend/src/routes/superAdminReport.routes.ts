@@ -11,6 +11,12 @@ import {
 } from '../services/kgReportPdf.service';
 import { dMonY } from '../services/pdfTheme';
 import { outstandingReport } from '../services/outstandingReport.service';
+import {
+  buildRegisteredUserReport, registeredUserReportFileName,
+} from '../services/registeredUserReport.service';
+import {
+  buildRegisteredUserPdf, buildRegisteredUserXlsx,
+} from '../services/registeredUserReportExport.service';
 
 const router: Router = express.Router();
 
@@ -358,6 +364,65 @@ router.get('/reports/kg/day-wise.pdf', async (req: Request, res: Response, next:
       totalsRow,
     });
     sendPdf(res, pdf, title, report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+/* ===================================================================
+ * REGISTERED USERS
+ *
+ * Who is on the system, B2B and B2C, with the contacts and the identifiers
+ * a reader needs to reach or to invoice them. A register rather than a
+ * figure, so it takes no period: it is whatever is on file today.
+ *
+ * THREE REPRESENTATIONS OF ONE REPORT, all built by the same service, so
+ * the count a screen shows, the PDF a reader prints and the spreadsheet an
+ * office works from cannot list different people.
+ * =================================================================== */
+
+/** The rows and the counts, for the screen. */
+router.get('/reports/registered-users', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildRegisteredUserReport();
+    sendSuccess(res, report, `${report.counts.total} registered business user(s).`);
+  } catch (error) { next(error); }
+});
+
+/**
+ * The same report as a document.
+ *
+ * `inline` rather than `attachment`: the app offers Open, Print, Share and
+ * Save from one downloaded file, and a viewer handed an attachment tends to
+ * jump straight to a save dialog. The file NAME is still carried.
+ */
+router.get('/reports/registered-users.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildRegisteredUserReport();
+    const pdf = await buildRegisteredUserPdf(report);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${registeredUserReportFileName(report, 'pdf')}"`
+    );
+    res.setHeader('Content-Length', String(pdf.length));
+    res.end(pdf);
+  } catch (error) { next(error); }
+});
+
+/** The same report as a spreadsheet. */
+router.get('/reports/registered-users.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildRegisteredUserReport();
+    const book = buildRegisteredUserXlsx(report);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${registeredUserReportFileName(report, 'xlsx')}"`
+    );
+    res.setHeader('Content-Length', String(book.length));
+    res.end(book);
   } catch (error) { next(error); }
 });
 
