@@ -11,6 +11,8 @@ import {
   Image,
   KeyboardAvoidingView,
   Platform,
+  Alert,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -19,7 +21,7 @@ import chatApi, {
   ChatSection, ChatOrderDraft, ChatOrderStep, ChatDraftLine, EMPTY_ORDER_DRAFT,
 } from '../../services/chatApi';
 import ChatOrderPanel from './ChatOrderPanel';
-import voiceInput, { VOICE_MESSAGE } from '../../services/voiceInput';
+import voiceInput, { VOICE_MESSAGE, PERMISSION_BLOCKED_MESSAGE } from '../../services/voiceInput';
 
 /**
  * Swachham — the in-app assistant.
@@ -255,6 +257,25 @@ export default function SwachhamChatbot({ visible, onClose, section = 'general' 
       const heard = await voiceInput.start();
       if (heard.ok && heard.transcript?.trim()) {
         await ask(heard.transcript);
+      } else if (heard.reason === 'permission-denied' && heard.canAskAgain === false) {
+        /*
+         * THE PHONE WILL NOT ASK AGAIN, so saying "permission is required"
+         * and stopping there is a dead end -- the microphone would return
+         * the same sentence for ever. Settings is the only way back, so it
+         * is offered rather than described.
+         */
+        setMessages((prev) => [
+          ...prev,
+          { id: nextId(), author: 'swachham', text: PERMISSION_BLOCKED_MESSAGE },
+        ]);
+        Alert.alert(
+          'Microphone is off',
+          'Swachham needs the microphone to take an order by voice. Turn it on for Swachham in Settings.',
+          [
+            { text: 'Not now', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => { void Linking.openSettings(); } },
+          ]
+        );
       } else {
         setMessages((prev) => [
           ...prev,

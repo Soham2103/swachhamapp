@@ -37,6 +37,17 @@ export interface VoiceResult {
   /** What was heard. Only set when `ok`. */
   transcript?: string;
   reason?: VoiceFailure;
+  /**
+   * On `permission-denied`: whether the system will still show the prompt.
+   *
+   * FALSE IS A DIFFERENT PROBLEM AND NEEDS A DIFFERENT ANSWER. Android stops
+   * asking after the second refusal and iOS after the first, so from then on
+   * the request returns "denied" instantly with no dialog -- tapping the
+   * microphone again can never work, and telling the customer permission is
+   * required just repeats itself. The only way back is the Settings app, so
+   * that is what the chat offers.
+   */
+  canAskAgain?: boolean;
 }
 
 /**
@@ -51,6 +62,18 @@ export const VOICE_MESSAGE: Record<VoiceFailure, string> = {
   'no-speech': "Sorry, I couldn't understand the order. Please try again.",
   error: "Sorry, I couldn't understand the order. Please try again.",
 };
+
+/**
+ * What to say when the system will not ask again.
+ *
+ * Says where to go, because "permission is required" on its own is a dead
+ * end: the dialog is never coming back and tapping the microphone again
+ * returns the same sentence for ever.
+ */
+export const PERMISSION_BLOCKED_MESSAGE =
+  'Microphone permission is required for voice ordering.\n\n'
+  + 'It has been turned off for Swachham, so the phone will not ask again. '
+  + 'You can switch it on in Settings, or type your order instead.';
 
 /**
  * Indian English, because that is what will be spoken to it.
@@ -103,11 +126,31 @@ export function isSupported(): boolean {
 export async function start(): Promise<VoiceResult> {
   if (!isSupported()) return { ok: false, reason: 'unsupported' };
 
+  /*
+   * ASKED ONLY WHEN IT IS WORTH ASKING.
+   *
+   * `getPermissionsAsync` first, because once the system has stopped
+   * asking, `requestPermissionsAsync` returns denied immediately and
+   * without a dialog -- which looks from the outside exactly like the
+   * customer refusing, and is not. Reading the state first is what lets the
+   * two be told apart and answered differently.
+   */
   try {
-    const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-    if (!permission.granted) return { ok: false, reason: 'permission-denied' };
+    const current = await ExpoSpeechRecognitionModule.getPermissionsAsync();
+    if (!current.granted) {
+      if (!current.canAskAgain) {
+        return { ok: false, reason: 'permission-denied', canAskAgain: false };
+      }
+      const asked = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+      if (!asked.granted) {
+        return { ok: false, reason: 'permission-denied', canAskAgain: asked.canAskAgain };
+      }
+    }
   } catch {
-    return { ok: false, reason: 'permission-denied' };
+    // The permission module itself failed, which is not the customer
+    // refusing -- but it is still no microphone, and Settings is still
+    // where it would be turned on.
+    return { ok: false, reason: 'permission-denied', canAskAgain: false };
   }
 
   return new Promise<VoiceResult>((resolve) => {
