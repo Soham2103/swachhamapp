@@ -234,7 +234,14 @@ export default function SwachhamChatbot({ visible, onClose, section = 'general' 
    * button stuck in the listening state.
    */
   const listen = useCallback(async () => {
-    if (listening || isSending) return;
+    // Tapping it again means "I have finished speaking", not "ignore me".
+    // `stop` transcribes what was said rather than discarding it; the listen
+    // already in flight is what resolves and sends.
+    if (listening) {
+      await voiceInput.stop();
+      return;
+    }
+    if (isSending) return;
     if (!voiceInput.isSupported()) {
       setMessages((prev) => [
         ...prev,

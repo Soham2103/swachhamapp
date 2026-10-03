@@ -46,6 +46,14 @@
         }
       ],
       [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Swachham uses the microphone so you can speak your order to the assistant.",
+          "speechRecognitionPermission": "Swachham turns what you say into your order.",
+          "androidSpeechServicePackages": ["com.google.android.googlequicksearchbox"]
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "image": "./assets/swachham-splash.jpg",

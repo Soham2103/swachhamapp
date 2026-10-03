@@ -135,6 +135,16 @@ async function main() {
     start.step === 'laundry_type', `${start.step}: ${start.reply}`);
   check('and nothing was added yet', start.draft.lines.length === 0);
 
+  /* -- Answering a question is not an order for an item called "hotel" --
+     The words left over from "hotel laundry" and "regular order" were being
+     looked up in the catalogue and declined, so answering a question came
+     back with "Sorry, hotel is not available" beside the right reply. */
+  for (const answer of ['hotel laundry', 'guest laundry', 'regular order', 'quick order']) {
+    const said = await say(user.id, answer, EMPTY_DRAFT);
+    check(`"${answer}" is taken as an answer, with nothing declined`,
+      said.notices.length === 0, said.notices.join(' / '));
+  }
+
   /* -- Items resolve against this business -- */
   const hotel = await say(user.id, 'hotel laundry', EMPTY_DRAFT);
   const added = await say(user.id, 'I want 3 shirts and 5 towels', hotel.draft);

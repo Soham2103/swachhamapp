@@ -390,6 +390,24 @@ export function parseOrderMessage(raw: string): ParsedMessage {
     .filter(Boolean);
 
   for (const piece of pieces) {
+    /*
+     * A PIECE THAT IS PURELY AN ANSWER IS NOT AN ITEM.
+     *
+     * "hotel laundry" and "regular order" leave the words "hotel" and
+     * "regular" behind once the noise is stripped, and those were then
+     * looked up as items and declined -- so answering a question produced
+     * "Sorry, hotel is not available" beside the right answer. A piece that
+     * names a laundry type or an order type and carries NO quantity is that
+     * answer and nothing else. With a quantity it is still an item, so
+     * "3 hotel towels" is unaffected.
+     */
+    const answersLaundry = /\b(hotel|guest)\b/.test(piece);
+    const answersOrderType = /\b(regular|standard|normal|quick|express|2x)\b/.test(piece);
+    const hasDigitOrNumberWord = piece
+      .split(' ')
+      .some((t) => /^\d+$/.test(t) || (NUMBER_WORDS[t] !== undefined && t !== 'a' && t !== 'an'));
+    if ((answersLaundry || answersOrderType) && !hasDigitOrNumberWord) continue;
+
     const service = serviceCodeIn(piece);
     // The service words are taken out before the item is read, so "dry clean"
     // cannot be mistaken for part of the item's name.
