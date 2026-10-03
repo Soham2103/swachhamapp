@@ -228,9 +228,28 @@ export interface GstReport {
 
 const money = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
 
-/** The comparison `gstInvoice.service` uses to decide place of supply. */
+/**
+ * The comparison `gstInvoice.service` uses to decide place of supply.
+ *
+ * EVERYTHING BUT THE LETTERS IS DROPPED, because a state is written down
+ * more than one way. The supplier's is `27-Maharashtra`; a business may hold
+ * plain `Maharashtra`. Trimming and lowercasing alone left those two
+ * different strings, so the invoice charged SGST and CGST while the report
+ * on that same invoice called it inter-state and moved the whole tax into
+ * IGST -- which the B2C layout has no column for, so the tax disappeared
+ * from the report entirely.
+ *
+ * It read as a B2C-only fault because every B2B business on file stores the
+ * state in the supplier's exact spelling, and a string that happens to match
+ * matches either way.
+ *
+ * This is now character-for-character what `gstInvoice.service` applies, so
+ * the report and the document it reports on cannot disagree about the split.
+ */
 function stateKey(value: string | null | undefined): string {
-  return String(value || '').trim().toLowerCase();
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
 }
 
 /**
