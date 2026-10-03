@@ -15,7 +15,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS, SHADOWS } from '../../constants/theme';
-import chatApi, { ChatSection } from '../../services/chatApi';
+import chatApi, {
+  ChatSection, ChatOrderDraft, ChatOrderStep, ChatDraftLine, EMPTY_ORDER_DRAFT,
+} from '../../services/chatApi';
+import ChatOrderPanel from './ChatOrderPanel';
+import voiceInput, { VOICE_MESSAGE } from '../../services/voiceInput';
 
 /**
  * Swachham — the in-app assistant.
@@ -66,6 +70,21 @@ export default function SwachhamChatbot({ visible, onClose, section = 'general' 
   /** The question to retry after a failed send. */
   const [failedQuestion, setFailedQuestion] = useState<string | null>(null);
 
+  /*
+   * THE ORDER BEING BUILT, if one is.
+   *
+   * Null means the chat is answering questions as it always has. It becomes
+   * a draft the moment a business says something that reads as an order, and
+   * goes back to null when the order is placed or discarded. Nothing here is
+   * an order yet -- see `confirmOrder`.
+   */
+  const [order, setOrder] = useState<ChatOrderDraft | null>(null);
+  const [orderStep, setOrderStep] = useState<ChatOrderStep>('items');
+  const [pendingService, setPendingService] = useState<ChatDraftLine[]>([]);
+  const [placing, setPlacing] = useState(false);
+  /** True while the microphone is open. */
+  const [listening, setListening] = useState(false);
+
   const listRef = useRef<FlatList<Message>>(null);
   const hasOpened = useRef(false);
 
@@ -114,6 +133,31 @@ export default function SwachhamChatbot({ visible, onClose, section = 'general' 
       scrollToEnd();
 
       try {
+        /*
+         * A BUSINESS MAY BE ORDERING RATHER THAN ASKING.
+         *
+         * Every message from the business side goes to the order flow
+         * first. It answers `understood: false` when the message was not
+         * about an order and none is being built, and the message then goes
+         * to the assistant exactly as it always did -- so "how do I book a
+         * pickup?" is still answered, and the typed chat is unchanged.
+         */
+        if (section === 'business') {
+          const result = await chatApi.orderDraft(text, order);
+          if (result.understood) {
+            setOrder(result.draft);
+            setOrderStep(result.step);
+            setPendingService(result.pending_service);
+            const lines = [...result.notices, result.reply].filter(Boolean);
+            setMessages((prev) => [
+              ...prev,
+              { id: nextId(), author: 'swachham', text: lines.join('\n') },
+            ]);
+            setSuggestions([]);
+            return;
+          }
+        }
+
         const response = await chatApi.send(text, section);
         setMessages((prev) => [
           ...prev,
@@ -129,8 +173,92 @@ export default function SwachhamChatbot({ visible, onClose, section = 'general' 
         scrollToEnd();
       }
     },
-    [isSending, scrollToEnd, section]
+    [isSending, scrollToEnd, section, order]
   );
+
+  /**
+   * PLACES THE ORDER — the one action in this screen that creates anything.
+   *
+   * Guarded twice over: the button is disabled the instant it is pressed,
+   * and `placing` makes a second call a no-op even if a tap slips through.
+   * The server refuses a duplicate as well, so three things have to fail
+   * before two orders could exist.
+   *
+   * No amount is sent and none comes back. The confirmation says the order
+   * number the existing order system issued, and nothing else.
+   */
+  const confirmOrder = useCallback(async () => {
+    if (!order || placing) return;
+    setPlacing(true);
+    try {
+      const placed = await chatApi.confirmOrder(order);
+      setOrder(null);
+      setPendingService([]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: nextId(),
+          author: 'swachham',
+          text: `✅ Order placed successfully!\n\nOrder ID: ${placed.order_number}`,
+        },
+      ]);
+    } catch (error: any) {
+      // The server's own wording when it has one -- it is written for a
+      // customer and says nothing about the internals.
+      const said =
+        error?.response?.data?.message ||
+        'Something went wrong while placing the order. Please try again.';
+      setMessages((prev) => [...prev, { id: nextId(), author: 'swachham', text: said }]);
+    } finally {
+      setPlacing(false);
+      scrollToEnd();
+    }
+  }, [order, placing, scrollToEnd]);
+
+  /** Throws the draft away. Nothing was stored, so nothing is deleted. */
+  const discardOrder = useCallback(() => {
+    setOrder(null);
+    setPendingService([]);
+    setMessages((prev) => [
+      ...prev,
+      { id: nextId(), author: 'swachham', text: 'No problem — that order has been discarded.' },
+    ]);
+  }, []);
+
+  /**
+   * THE MICROPHONE.
+   *
+   * Whatever is heard is put in as an ordinary typed message and goes down
+   * exactly the same path, so voice and typing cannot behave differently.
+   * Every way it can fail has its own sentence; none of them leaves the
+   * button stuck in the listening state.
+   */
+  const listen = useCallback(async () => {
+    if (listening || isSending) return;
+    if (!voiceInput.isSupported()) {
+      setMessages((prev) => [
+        ...prev,
+        { id: nextId(), author: 'swachham', text: VOICE_MESSAGE.unsupported },
+      ]);
+      scrollToEnd();
+      return;
+    }
+    setListening(true);
+    try {
+      const heard = await voiceInput.start();
+      if (heard.ok && heard.transcript?.trim()) {
+        await ask(heard.transcript);
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          { id: nextId(), author: 'swachham', text: VOICE_MESSAGE[heard.reason ?? 'error'] },
+        ]);
+      }
+    } finally {
+      setListening(false);
+      scrollToEnd();
+    }
+  }, [listening, isSending, ask, scrollToEnd]);
 
   const renderMessage = ({ item }: { item: Message }) => {
     const mine = item.author === 'user';
@@ -230,6 +358,28 @@ export default function SwachhamChatbot({ visible, onClose, section = 'general' 
             </View>
           ) : null}
 
+          {/* The order being built, if one is. Above the composer so it
+              stays in view while the customer talks it through. */}
+          {order && (order.lines.length > 0 || order.laundry_type) ? (
+            <ChatOrderPanel
+              draft={order}
+              step={orderStep}
+              pending={pendingService}
+              busy={placing || isSending}
+              onAnswer={ask}
+              onConfirm={confirmOrder}
+              onCancel={discardOrder}
+            />
+          ) : null}
+
+          {/* Listening is said plainly, where the typing goes. */}
+          {listening ? (
+            <View style={styles.listeningRow}>
+              <View style={styles.listeningDot} />
+              <Text style={styles.listeningText}>Listening...</Text>
+            </View>
+          ) : null}
+
           <View style={styles.composer}>
             <TextInput
               style={styles.input}
@@ -244,6 +394,22 @@ export default function SwachhamChatbot({ visible, onClose, section = 'general' 
               blurOnSubmit={false}
               accessibilityLabel="Message"
             />
+            {/* VOICE, BESIDE TYPING -- never instead of it. The text box
+                above is exactly as it was. */}
+            <TouchableOpacity
+              style={[styles.micButton, listening && styles.micButtonOn]}
+              onPress={listen}
+              disabled={isSending || placing}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel={listening ? 'Listening. Tap to stop.' : 'Speak your order'}
+            >
+              <Ionicons
+                name={listening ? 'mic' : 'mic-outline'}
+                size={20}
+                color={listening ? COLORS.Surface : COLORS.PrimaryDark}
+              />
+            </TouchableOpacity>
             <TouchableOpacity
               style={[styles.sendButton, (!draft.trim() || isSending) && styles.sendButtonDisabled]}
               onPress={() => ask(draft)}
@@ -450,4 +616,37 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.Primary,
   },
   sendButtonDisabled: { opacity: 0.45 },
+
+  /* The microphone sits beside Send and is the same size, so the composer
+     reads as two actions rather than one with something bolted on. */
+  micButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.Accent,
+    marginRight: 6,
+  },
+  micButtonOn: { backgroundColor: COLORS.Error },
+
+  listeningRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: SPACING.md,
+    paddingBottom: 4,
+  },
+  listeningDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: COLORS.Error,
+  },
+  listeningText: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.Error,
+  },
 });

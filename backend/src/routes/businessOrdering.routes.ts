@@ -35,6 +35,11 @@ import {
 } from '../services/businessOrder.service';
 import { getProfile, updateProfile, getOwnedBusinessId } from '../services/businessProfile.service';
 import {
+  advanceChatOrder,
+  confirmChatOrder,
+  ChatOrderDraft,
+} from '../services/chatOrder.service';
+import {
   listPendingTicketsForBusiness,
   listDoorTicketsForBusiness,
   acceptTicketAsBusiness,
@@ -435,6 +440,69 @@ router.patch('/orders/:orderId/cancel', async (req: Request, res: Response, next
  * screen, so nothing here reads coordinates, asks for a fix, or re-tests the
  * service area.
  */
+/* ===================================================================
+ * THE ASSISTANT'S ORDER FLOW
+ *
+ * Two endpoints on THIS router, so they inherit its `authenticate` and
+ * `authorize('BUSINESS')` and the business is the signed-in one by
+ * construction -- there is no business id in either request to tamper with.
+ *
+ * `/chat-order/draft` reads a sentence and hands back the draft. It writes
+ * nothing. `/chat-order/confirm` is the only one that creates anything, and
+ * it does so through `POST /orders` below -- the same cart and the same
+ * `createOrder`. There is no second order API.
+ * =================================================================== */
+
+/**
+ * One turn of the conversation. The draft travels with the request and comes
+ * back updated; nothing about it is stored, so an abandoned conversation
+ * leaves no trace and no order.
+ */
+router.post('/chat-order/draft', async (req: Request, res: Response, next: NextFunction) => {
+  const authReq = req as AuthenticatedRequest;
+  try {
+    const result = await advanceChatOrder(
+      authReq.user!.id,
+      String(req.body?.message ?? ''),
+      (req.body?.draft ?? null) as ChatOrderDraft | null
+    );
+    sendSuccess(res, result, 'Draft updated');
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Places the drafted order, through the existing flow.
+ *
+ * ONE ORDER PER CUSTOMER, however many times the button is pressed. A second
+ * request arriving while the first is still running is given the FIRST one's
+ * result rather than starting another: the app disables the button, and this
+ * is what makes that true even if it did not. The map is keyed by business
+ * user and cleared when the first settles.
+ */
+const inFlightChatOrders = new Map<string, Promise<any>>();
+
+router.post('/chat-order/confirm', async (req: Request, res: Response, next: NextFunction) => {
+  const authReq = req as AuthenticatedRequest;
+  const businessUserId = authReq.user!.id;
+  try {
+    let pending = inFlightChatOrders.get(businessUserId);
+    if (!pending) {
+      pending = confirmChatOrder(
+        businessUserId,
+        req.body?.draft as ChatOrderDraft,
+        authReq.user?.mobile
+      ).finally(() => inFlightChatOrders.delete(businessUserId));
+      inFlightChatOrders.set(businessUserId, pending);
+    }
+    const order = await pending;
+    sendSuccess(res, order, 'Order placed successfully', 201);
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/orders', async (req: Request, res: Response, next: NextFunction) => {
   const authReq = req as AuthenticatedRequest;
   const businessUserId = authReq.user!.id;
