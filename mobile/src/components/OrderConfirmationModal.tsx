@@ -27,7 +27,7 @@ import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS, SHADOWS } from '../constant
 
 interface Props {
   visible: boolean;
-  /** e.g. SWG#20082026000001 — shown as the receipt line. */
+  /** e.g. SWG#200820261 — shown as the receipt line. */
   orderNumber: string;
   /**
    * The booked schedule, shown under the order number. Omitted when unknown.

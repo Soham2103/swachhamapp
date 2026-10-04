@@ -80,6 +80,16 @@ export interface JobOffer {
    * pickup now or hold it — the judgement is theirs, not the server's.
    */
   weight_kg: number;
+  /**
+   * WHEN THE ORDER IS DUE, both legs — the same four fields a job carries, so
+   * one component renders the schedule on an offer and on a job alike. See
+   * `RiderJob` below for what each means and when each is null.
+   */
+  assigned_pickup_date: string | null;
+  assigned_pickup_time: string | null;
+  delivery_date: string | null;
+  delivery_time_start: string | null;
+  delivery_time_end: string | null;
   offered_at: string;
   /**
    * Seconds left on the offer, as the SERVER counted them.
@@ -138,6 +148,24 @@ export interface RiderJob {
   assigned_pickup_date: string | null;
   /** HH:MM:SS, business time. */
   assigned_pickup_time: string | null;
+  /**
+   * The booked DELIVERY, from the `deliveries` row. DISPLAY ONLY, like the
+   * pickup above.
+   *
+   * All three are null until a delivery has actually been booked, which is the
+   * usual state of a fresh order — the delivery is arranged after the laundry
+   * has been seen. The card says "not scheduled" rather than guessing a
+   * window.
+   *
+   * A delivery is a two-hour SLOT, not a moment like the assigned pickup, so
+   * it carries both ends of its window.
+   */
+  /** YYYY-MM-DD, business time. */
+  delivery_date: string | null;
+  /** HH:MM:SS, business time. */
+  delivery_time_start: string | null;
+  /** HH:MM:SS, business time. */
+  delivery_time_end: string | null;
   weight_kg: number;
   item_count: number;
   total_quantity: number;

@@ -45,9 +45,16 @@ import managerApi, {
  * collection they never actually looked at. Both are deliberate taps.
  *
  * THE TIMES COME FROM THE SERVER, per date, and carry their own availability:
- * on today, one that has already gone by comes back unavailable and the pill
- * is dimmed and unpressable. The same list validates the acceptance, so the
- * picker cannot offer something the server will refuse.
+ * on today, one that has already gone by comes back unavailable. The same list
+ * validates the acceptance, so the picker cannot offer something the server
+ * will refuse.
+ *
+ * ONLY TIMES STILL AHEAD ARE SHOWN. They used to be listed dimmed and
+ * unpressable, so at 6 PM a Manager read a row of twelve dead pills before
+ * reaching anything they could tap, and on a late evening order the one or two
+ * live times were off the right-hand edge of a scroll. `offeredTimes` drops
+ * them instead — see its own note for why the clock is re-read here rather
+ * than trusted from the fetch.
  *
  * ============================================================
  * THE THIRD TAB
@@ -86,6 +93,32 @@ function pickupStillAhead(
   if (!time) return true;
   const [h, m] = time.split(':').map(Number);
   return h * 60 + m >= nowMinutes;
+}
+
+/**
+ * The times still worth offering on a date: available, and — on today — not
+ * yet come round.
+ *
+ * THE CLOCK IS READ HERE, not taken from the fetch. `available` was decided by
+ * the server at the moment the list was asked for, and a Manager can sit on an
+ * open card for longer than the gap between two times — the row would then
+ * still be offering 6:00 PM at ten past. `start_minutes` travels on every time
+ * for exactly this, so the cutoff is re-applied on each render.
+ *
+ * STRICTLY LATER, never equal: `resolvePickupAssignment` refuses a time equal
+ * to now, so offering one would be offering a refusal.
+ */
+function offeredTimes(
+  times: ManagerPickupTime[],
+  dateKey: string,
+  todayKey: string,
+  nowMinutes: number
+): ManagerPickupTime[] {
+  return times.filter((time) => {
+    if (!time.available) return false;
+    if (dateKey !== todayKey) return true;
+    return time.start_minutes > nowMinutes;
+  });
 }
 
 const TABS: Array<{ key: Tab; label: string }> = [
@@ -408,14 +441,37 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
     }
   }, [drafts, submitting, load]);
 
+  /*
+   * NOW, read on every render — `clock` above is what makes the screen
+   * re-render — so both the picker's cutoff and the Scheduled tab's filter are
+   * always judged against the current minute rather than against whenever this
+   * screen happened to load.
+   */
+  const todayKey = todayIST();
+  const nowMinutes = currentMinutesIST();
+
   const confirmAccept = (row: PendingOrderRequest) => {
     // The button is already disabled once accepted; this makes that true
     // even if a queued tap arrives after the state changed.
     if (accepted[row.id]) return;
 
     const draft = drafts[row.id];
-    const times = draft?.date ? timesByDate[draft.date] ?? [] : [];
-    const chosen = times.find((time) => time.id === draft?.timeId);
+    /*
+     * Looked up among the times STILL OFFERED, not among everything fetched.
+     * A Manager who chose 6:00 PM and then left the card open until 6:05 has a
+     * selection the server will refuse, and this is where that is caught —
+     * with wording about the time having passed, rather than the generic
+     * "choose a date and time" below, which would be untrue and baffling.
+     */
+    const offered = draft?.date
+      ? offeredTimes(timesByDate[draft.date] ?? [], draft.date, todayKey, nowMinutes)
+      : [];
+    const chosen = offered.find((time) => time.id === draft?.timeId);
+
+    if (draft?.date && draft?.timeId && !chosen) {
+      setError('That pickup time has just passed. Please choose a later time.');
+      return;
+    }
 
     // Guarded rather than assumed: the button is disabled without a full
     // selection, and this is what makes that true even if it were not.
@@ -440,7 +496,17 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
   /** The date-and-time picker, shared by accepting and rescheduling. */
   const renderPicker = (row: PendingOrderRequest) => {
     const draft = drafts[row.id];
-    const times = draft?.date ? timesByDate[draft.date] : undefined;
+    const fetched = draft?.date ? timesByDate[draft.date] : undefined;
+    /*
+     * ONLY WHAT IS STILL AHEAD. `undefined` means the fetch has not landed and
+     * must stay distinguishable from "nothing left", which is why the filter
+     * is applied to the list and not folded into the lookup above: one shows a
+     * spinner, the other shows the "choose another date" line.
+     */
+    const times =
+      fetched && draft?.date
+        ? offeredTimes(fetched, draft.date, todayKey, nowMinutes)
+        : undefined;
 
     return (
       <View style={{ gap: SPACING.xs, marginTop: SPACING.sm }}>
@@ -477,12 +543,10 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
   const isScheduledTab = tab === 'SCHEDULED';
 
   /*
-   * On the Scheduled tab, only pickups still ahead of us. Read on every render
-   * — `clock` above is what makes it re-render — so the filter always uses the
-   * current time. The pending tabs are shown exactly as they come back.
+   * On the Scheduled tab, only pickups still ahead of us, against the same
+   * `todayKey`/`nowMinutes` the picker uses above. The pending tabs are shown
+   * exactly as they come back.
    */
-  const todayKey = todayIST();
-  const nowMinutes = currentMinutesIST();
   const visibleRows = isScheduledTab
     ? rows.filter((row) =>
         pickupStillAhead(row.assigned_pickup_date, row.assigned_pickup_time, todayKey, nowMinutes)

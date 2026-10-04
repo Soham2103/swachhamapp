@@ -219,8 +219,24 @@ export default function BusinessOrdersScreen({ navigation }: any) {
       </ScrollView>
     ) : null;
 
+  /**
+   * The status chips, in a row that scrolls like the months above it.
+   *
+   * THEY USED TO SPLIT THE WIDTH THREE WAYS. With `flex: 1` each chip got
+   * about a third of the screen, which is not enough for "In Progress" beside
+   * its count on a narrow phone: the label truncated to "In Progres…" and the
+   * count was squeezed against it. Chips now size to their own text, and the
+   * row scrolls if the three together are wider than the screen — the same
+   * arrangement the month strip has always used, so the two filters finally
+   * sit the same way and line up on the same left edge.
+   */
   const filterRow = (
-    <View style={styles.filterRow}>
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.filterRowContent}
+      style={styles.filterRow}
+    >
       {ORDER_FILTERS.map((option) => {
         const isActive = option.key === filter;
         return (
@@ -241,7 +257,7 @@ export default function BusinessOrdersScreen({ navigation }: any) {
           </TouchableOpacity>
         );
       })}
-    </View>
+    </ScrollView>
   );
 
   /**
@@ -508,21 +524,25 @@ const styles = StyleSheet.create({
     borderColor: COLORS.Border,
     backgroundColor: COLORS.Surface,
   },
-  filterRow: {
+  /* Like `monthRow`: `flexGrow: 0` so a scrolling row in a column does not
+     claim the height the order list needs, and the padding sits on the
+     content so the last chip is not clipped at the right edge. */
+  filterRow: { flexGrow: 0, paddingTop: SPACING.sm, paddingBottom: SPACING.xs },
+  filterRowContent: {
     flexDirection: 'row',
     gap: SPACING.xs,
     paddingHorizontal: SPACING.md,
-    paddingTop: SPACING.sm,
-    paddingBottom: SPACING.xs,
   },
+  /* No `flex: 1` — a chip is as wide as its own label and count, which is
+     what stops "In Progress" truncating. See `filterRow` above. */
   filterChip: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
     minHeight: 44,
-    paddingHorizontal: SPACING.sm,
+    // The month chips' padding, now that these size the same way.
+    paddingHorizontal: SPACING.md,
     borderRadius: BORDER_RADIUS.full,
     borderWidth: 1.5,
     borderColor: COLORS.Border,

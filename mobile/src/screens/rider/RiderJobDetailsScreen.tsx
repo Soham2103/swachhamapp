@@ -28,7 +28,7 @@ import riderApi, {
   CheckedItemInput,
   DOOR_CHECK_REMARKS,
 } from '../../services/riderApi';
-import PickupScheduleCard from '../../components/PickupScheduleCard';
+import JobScheduleLine from '../../components/rider/JobScheduleLine';
 import { extractErrorMessage } from '../../services/api';
 import useRiderStore from '../../store/riderStore';
 import { canRouteTo, openGoogleMapsRoute } from '../../utils/navigation';
@@ -468,21 +468,37 @@ export default function RiderJobDetailsScreen() {
         </View>
 
         {/* ---------- WHEN ----------
-            The scheduled pickup, READ-ONLY. The same component the Manager,
-            the customer and the business are shown, so all four read the
-            same appointment. It has no press handler and there is no rider
-            endpoint that changes either field — the rider sees the time and
-            cannot move it.
+            BOTH LEGS, READ-ONLY. There is no rider endpoint that writes any of
+            these fields: the rider is told the times and cannot move them.
 
-            PICKUP JOBS ONLY: on a dispatch the collection has already
-            happened, so its scheduled time is history rather than something
-            to act on. The card renders nothing when no pickup is scheduled. */}
-        {isPickup ? (
-          <PickupScheduleCard
-            date={job.assigned_pickup_date}
-            time={job.assigned_pickup_time}
-            title="Scheduled Pickup"
-          />
+            BOTH, AND ON EVERY JOB TYPE. This used to be `PickupScheduleCard`
+            and pickups only, on the reasoning that a dispatch's collection is
+            already history. That left the one time a dispatch rider actually
+            needs — the window the customer is waiting in — shown nowhere, and
+            on a pickup it gave no hint of when the laundry is due back out.
+
+            `JobScheduleLine` is used rather than the shared card because the
+            shared one carries the pickup alone and is read by the customer and
+            the business as well; teaching it a second leg would change their
+            screens for a rider's requirement. The wording still comes from the
+            same `istDates` helpers, so no appointment reads two ways.
+
+            The card itself is held back until there is at least one leg to
+            put in it, because `JobScheduleLine` renders nothing when both are
+            unarranged and a heading over an empty box is worse than no
+            heading. */}
+        {job.assigned_pickup_date || job.delivery_date ? (
+          <View style={styles.card}>
+            <Text style={styles.cardLabel}>SCHEDULE</Text>
+            <JobScheduleLine
+              pickupDate={job.assigned_pickup_date}
+              pickupTime={job.assigned_pickup_time}
+              deliveryDate={job.delivery_date}
+              deliveryTimeStart={job.delivery_time_start}
+              deliveryTimeEnd={job.delivery_time_end}
+              variant="full"
+            />
+          </View>
         ) : null}
 
         {/* ---------- WHAT ----------

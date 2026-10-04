@@ -37,13 +37,26 @@ const VALID_SERVICE_TYPES = ['wash_fold', 'wash_iron', 'dry_clean'];
 export const QUICK_ORDER_MULTIPLIER = 2;
 
 /**
- * Business order number: SW + H|G + '#' + DDMMYYYY + 6-digit daily sequence
- * e.g. SWH#16082026000001
+ * Business order number: SW + H|G + '#' + DDMMYYYY + the daily sequence
+ * e.g. SWH#160820261
  *
  * SW is always uppercase.
  *
+ * NO LEADING ZEROS. The sequence used to be padded to six digits, so a day's
+ * first order read SWH#16082026000001 and five of those six characters were
+ * always zero — the number was five characters of nothing wrapped around the
+ * one digit that said anything. The sequence now sits straight after the date,
+ * which makes the order numbers VARIABLE LENGTH: nothing may slice or measure
+ * one to find its parts, and nothing does (the number is only ever stored,
+ * compared whole, and displayed).
+ *
+ * ALREADY-ISSUED NUMBERS ARE LEFT ALONE. Invoices, PDFs, notifications and
+ * the sorter's own records all cite the number they were given, so renumbering
+ * history would make those documents disagree with the order they name. This
+ * decides what NEW orders are called, and nothing else.
+ *
  * The sequence is per calendar day and shared between Hotel and Guest, so the
- * first Business order of every new day ends in 000001.
+ * first Business order of every new day ends in 1.
  *
  * Concurrency: the counter is bumped with a single atomic upsert on a table
  * keyed by the date. The PK serialises concurrent inserts, and
@@ -98,7 +111,7 @@ export async function generateBusinessOrderNumber(
   );
 
   const [seqRows]: any = await connection.execute(`SELECT LAST_INSERT_ID() AS seq`);
-  const sequence = String(seqRows[0].seq).padStart(6, '0');
+  const sequence = String(seqRows[0].seq);
 
   return `SW${code}#${ddmmyyyy}${sequence}`;
 }

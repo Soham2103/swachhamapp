@@ -89,16 +89,19 @@ export function canCancelStatus(status: unknown): boolean {
  * H (hotel) or G (guest) -- see `generateBusinessOrderNumber`. SW is always
  * uppercase.
  *
- * The sequence restarts at 000001 every calendar day, and the day comes from
- * the DATABASE clock shifted into the business timezone, never from the
- * device: a phone with the wrong date must not be able to file an order under
- * the wrong day.
+ * The sequence restarts at 1 every calendar day, and the day comes from the
+ * DATABASE clock shifted into the business timezone, never from the device: a
+ * phone with the wrong date must not be able to file an order under the wrong
+ * day.
+ *
+ * NO LEADING ZEROS, for the reason `generateBusinessOrderNumber` gives. The
+ * two formats are kept identical on purpose — one number shape across the
+ * whole business — so a change to either belongs in both.
  *
  * ITS OWN COUNTER, not the business one. Hotel and Guest share
  * `business_order_daily_sequence` so that the first BUSINESS order of a day
- * ends in 000001; drawing customer orders from it too would make a day's
- * first business order 000007 because six customers ordered first. See
- * migration 050.
+ * ends in 1; drawing customer orders from it too would make a day's first
+ * business order 7 because six customers ordered first. See migration 050.
  *
  * Concurrency: one atomic upsert on a table keyed by the date. The primary
  * key serialises concurrent inserts and LAST_INSERT_ID(expr) publishes the new
@@ -125,7 +128,7 @@ export async function generateCustomerOrderNumber(connection: any): Promise<stri
   );
 
   const [seqRows]: any = await connection.execute(`SELECT LAST_INSERT_ID() AS seq`);
-  const sequence = String(seqRows[0].seq).padStart(6, '0');
+  const sequence = String(seqRows[0].seq);
 
   return `SWC#${ddmmyyyy}${sequence}`;
 }

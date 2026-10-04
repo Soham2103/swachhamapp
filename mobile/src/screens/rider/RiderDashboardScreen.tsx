@@ -27,6 +27,7 @@ import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS, SHADOWS } from '../../const
 import useRiderStore from '../../store/riderStore';
 import { useAuthStore } from '../../store/authStore';
 import { DoorTicket, HeldJob, JobOffer, RiderJob } from '../../services/riderApi';
+import JobScheduleLine from '../../components/rider/JobScheduleLine';
 import { canRouteTo, openGoogleMapsRoute } from '../../utils/navigation';
 
 /**
@@ -542,6 +543,23 @@ function OfferCard({
         {offer.order_number} · {offer.item_count} item{offer.item_count === 1 ? '' : 's'}
       </Text>
 
+      {/*
+        WHEN IT IS DUE, under what and where it is.
+
+        An offer card already said how far away the job was and how heavy it
+        was; the one thing a rider weighing "can I take this too?" also needs
+        is when it is promised. Both legs, because a pickup due now whose
+        delivery is tomorrow morning is a different job from one going back out
+        this afternoon.
+      */}
+      <JobScheduleLine
+        pickupDate={offer.assigned_pickup_date}
+        pickupTime={offer.assigned_pickup_time}
+        deliveryDate={offer.delivery_date}
+        deliveryTimeStart={offer.delivery_time_start}
+        deliveryTimeEnd={offer.delivery_time_end}
+      />
+
 
       {/*
         THREE ANSWERS, not two.
@@ -619,6 +637,15 @@ function HeldCard({ job, onStart }: { job: HeldJob; onStart: () => void }) {
         </Text>
       ) : null}
       <Text style={styles.jobMeta}>{job.order_number}</Text>
+      {/* The same schedule the offer card showed, so parking a job does not
+          lose the one fact that decides when to come back for it. */}
+      <JobScheduleLine
+        pickupDate={job.assigned_pickup_date}
+        pickupTime={job.assigned_pickup_time}
+        deliveryDate={job.delivery_date}
+        deliveryTimeStart={job.delivery_time_start}
+        deliveryTimeEnd={job.delivery_time_end}
+      />
 
       <TouchableOpacity style={styles.startHeldButton} onPress={onStart} activeOpacity={0.85}>
         <Ionicons name="play" size={16} color="#fff" />
@@ -671,6 +698,15 @@ function JobCard({ job, onPress }: { job: RiderJob; onPress: () => void }) {
         <Text style={styles.jobMeta}>
           {job.order_number} · {JOB_STATUS_LABEL[job.status] || job.status}
         </Text>
+        {/* Both legs on the accepted job too — this is the card a rider works
+            their round from, so it is where the times matter most. */}
+        <JobScheduleLine
+          pickupDate={job.assigned_pickup_date}
+          pickupTime={job.assigned_pickup_time}
+          deliveryDate={job.delivery_date}
+          deliveryTimeStart={job.delivery_time_start}
+          deliveryTimeEnd={job.delivery_time_end}
+        />
       </View>
 
       {/*

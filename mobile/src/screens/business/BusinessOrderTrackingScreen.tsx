@@ -16,6 +16,7 @@ import CancelOrderModal from '../../components/business/CancelOrderModal';
 import PickupScheduleCard from '../../components/PickupScheduleCard';
 import PickupAddressCard from '../../components/PickupAddressCard';
 import businessOrderApi, { BusinessOrderTracking } from '../../services/businessOrderApi';
+import { formatAssignedPickup } from '../../utils/istDates';
 import { extractErrorMessage } from '../../services/api';
 import { DEMO_MODE } from '../../demo/demoMode';
 import { advanceDemoOrderStatus, isDemoStatusFinal } from '../../demo/demoBusinessOrderApi';
@@ -112,6 +113,17 @@ export default function BusinessOrderTrackingScreen({ navigation, route }: any) 
       setIsCancelling(false);
     }
   };
+
+  /**
+   * The assigned collection, formatted once for both places it appears — the
+   * card near the top and the Order Placed step in the tracker below. Null
+   * until a Manager has named one, which is what keeps the step's extra line
+   * off an order that is still waiting to be accepted.
+   */
+  const assignedPickup = formatAssignedPickup(
+    tracking?.assigned_pickup_date,
+    tracking?.assigned_pickup_time
+  );
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
@@ -217,6 +229,25 @@ export default function BusinessOrderTrackingScreen({ navigation, route }: any) 
                       {stage.label}
                     </Text>
                     {stage.at ? <Text style={styles.stageTime}>{formatWhen(stage.at)}</Text> : null}
+                    {/*
+                      THE COLLECTION, ON THE STEP IT BELONGS TO.
+
+                      Order Placed is the moment a Manager accepted the order
+                      AND named the pickup — one decision — so the arranged
+                      collection reads here as part of that step rather than
+                      only in the card above, which a business scrolling the
+                      tracker has already passed.
+
+                      Nothing is rendered until a pickup exists, and the
+                      wording comes from `formatAssignedPickup`, so this line
+                      and that card can never describe the same appointment
+                      differently.
+                    */}
+                    {stage.key === 'placed' && assignedPickup ? (
+                      <Text style={styles.stagePickup}>
+                        Pickup {assignedPickup.date} at {assignedPickup.time}
+                      </Text>
+                    ) : null}
                   </View>
                 </View>
               );
@@ -368,6 +399,16 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.TextSecondary,
     marginTop: 2,
+  },
+  /* The arranged collection, under the Order Placed step. Weighted and in the
+     brand colour so it reads as the appointment rather than as another
+     timestamp beside `stageTime`, which is the same size. */
+  stagePickup: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    fontWeight: '700',
+    color: COLORS.Primary,
+    marginTop: 3,
   },
   historyRow: {
     flexDirection: 'row',

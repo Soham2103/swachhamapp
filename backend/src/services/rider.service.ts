@@ -20,6 +20,39 @@ import {
 import { doorStateForJob, doorHandoverBlockReason } from './riderDoorAcceptance.service';
 
 /**
+ * THE ORDER'S SCHEDULE, BOTH LEGS, as the rider is shown it.
+ *
+ * Selected the same way by every query that builds a job payload. The pickup
+ * was already repeated in three of them, and adding the delivery to three
+ * places by hand is precisely how two of them would come to disagree.
+ *
+ * THE PICKUP IS `orders.assigned_pickup_*`, the Manager's decision — NOT the
+ * `pickups` row. On a business order that row starts life as a placeholder
+ * (see `pickupSlot.service`), so showing it would hand the rider a collection
+ * time nobody chose.
+ *
+ * THE DELIVERY IS THE `deliveries` ROW, which has no placeholder: it carries a
+ * date only once a delivery has actually been booked, so it is simply absent
+ * until then and the app says so rather than inventing a window.
+ *
+ * Subqueries rather than a join, matching the counts below, and safe from
+ * multiplying a job into several rows regardless — `uk_delivery_order` makes
+ * `order_id` unique in `deliveries`.
+ *
+ * DATE_FORMAT on both dates, so neither reaches the app as a timestamp the
+ * phone can shift back into the previous day.
+ */
+const ORDER_SCHEDULE_SQL = `
+            DATE_FORMAT(o.assigned_pickup_date, '%Y-%m-%d') AS assigned_pickup_date,
+            o.assigned_pickup_time,
+            (SELECT DATE_FORMAT(d.scheduled_date, '%Y-%m-%d') FROM deliveries d
+              WHERE d.order_id = o.id) AS delivery_date,
+            (SELECT d.time_slot_start FROM deliveries d
+              WHERE d.order_id = o.id) AS delivery_time_start,
+            (SELECT d.time_slot_end FROM deliveries d
+              WHERE d.order_id = o.id) AS delivery_time_end`;
+
+/**
  * ===================================================================
  * RIDER — the rider's own side of the pickup and delivery leg
  * ===================================================================
@@ -294,6 +327,11 @@ async function listOffers(riderId: string): Promise<any[]> {
             -- uncounted path raises a ticket for that account and a plain
             -- customer pickup has nobody to raise it with.
             (o.business_user_id IS NOT NULL) AS has_business,
+            -- The pickup AND the delivery; see ORDER_SCHEDULE_SQL. On an OFFER
+            -- these are what the decision turns on: a rider weighing whether
+            -- to take a job needs to know when it is due, not only how far
+            -- away it is.
+            ${ORDER_SCHEDULE_SQL},
             (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
        FROM rider_job_offers rjo
        JOIN rider_jobs rj ON rj.id = rjo.job_id
@@ -336,6 +374,16 @@ async function listOffers(riderId: string): Promise<any[]> {
      * judgement stays with the rider, who is the one looking at the vehicle.
      */
     weight_kg: Number(r.total_weight_kg || 0),
+    /*
+     * WHEN IT IS DUE, both legs. The same four fields a job carries, named the
+     * same, so the offer card and the job card can render them with one
+     * component instead of two readings of the same schedule.
+     */
+    assigned_pickup_date: r.assigned_pickup_date || null,
+    assigned_pickup_time: r.assigned_pickup_time || null,
+    delivery_date: r.delivery_date || null,
+    delivery_time_start: r.delivery_time_start || null,
+    delivery_time_end: r.delivery_time_end || null,
     offered_at: r.offered_at,
     expires_in_seconds: Number(r.expires_in_seconds || 0),
   }));
@@ -359,11 +407,8 @@ async function listJobs(riderId: string, scope: 'active' | 'completed' = 'active
     // `business_user_id` is what decides whether the acceptance section is
     // shown; it lives on the order, so `rj.*` alone does not carry it.
     `SELECT rj.*, o.order_number, o.business_user_id,
-            -- The scheduled pickup, as the Manager assigned it. DATE_FORMAT so
-            -- the date cannot reach the app as a timestamp the phone shifts
-            -- into another day -- the same reason the Manager tab formats it.
-            DATE_FORMAT(o.assigned_pickup_date, '%Y-%m-%d') AS assigned_pickup_date,
-            o.assigned_pickup_time,
+            -- The pickup AND the delivery; see ORDER_SCHEDULE_SQL.
+            ${ORDER_SCHEDULE_SQL},
             (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
             (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity
        FROM rider_jobs rj
@@ -422,18 +467,25 @@ function toJobPayload(r: any, includeContact: boolean) {
         : Number(r.accepted_piece_count),
     door_accepted_at: r.door_accepted_at || null,
     /*
-     * THE SCHEDULED PICKUP, DISPLAY ONLY.
+     * THE SCHEDULE, BOTH LEGS, DISPLAY ONLY.
      *
-     * `orders.assigned_pickup_*` is the Manager's decision — the same pair the
-     * Manager's Scheduled tab and the customer are shown. It is deliberately
-     * NOT the `pickups` row: on a Business order that row starts life as a
-     * placeholder, and showing it would give the rider a time nobody chose.
+     * A rider carries one leg but is told both, because the two together are
+     * what the round is: knowing a collection is due back out tomorrow morning
+     * changes how a late pickup is handled, and a delivery run is planned
+     * against the window the customer was promised rather than against
+     * whenever the van is loaded.
      *
-     * Null when no pickup has been scheduled. There is no rider endpoint that
-     * writes either field; this only reads them.
+     * Where each comes from, and why, is in ORDER_SCHEDULE_SQL. Either is null
+     * when it has not been arranged — most orders have no delivery booked yet,
+     * and the app shows that as "not scheduled" rather than guessing one.
+     *
+     * No rider endpoint writes any of these four; this only reads them.
      */
     assigned_pickup_date: r.assigned_pickup_date || null,
     assigned_pickup_time: r.assigned_pickup_time || null,
+    delivery_date: r.delivery_date || null,
+    delivery_time_start: r.delivery_time_start || null,
+    delivery_time_end: r.delivery_time_end || null,
     weight_kg: Number(r.total_weight_kg || 0),
     item_count: Number(r.item_count || 0),
     total_quantity: Number(r.total_quantity || 0),
@@ -450,11 +502,8 @@ function toJobPayload(r: any, includeContact: boolean) {
 async function getJobDetail(riderId: string, jobId: string): Promise<any> {
   const result = await query<any>(
     `SELECT rj.*, o.order_number, o.business_user_id,
-            -- The scheduled pickup, as the Manager assigned it. DATE_FORMAT so
-            -- the date cannot reach the app as a timestamp the phone shifts
-            -- into another day -- the same reason the Manager tab formats it.
-            DATE_FORMAT(o.assigned_pickup_date, '%Y-%m-%d') AS assigned_pickup_date,
-            o.assigned_pickup_time,
+            -- The pickup AND the delivery; see ORDER_SCHEDULE_SQL.
+            ${ORDER_SCHEDULE_SQL},
             (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
             (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity
        FROM rider_jobs rj
@@ -920,11 +969,8 @@ async function dropAtFacility(
 async function listHeldJobs(riderId: string): Promise<any[]> {
   const result = await query<any>(
     `SELECT rj.*, o.order_number, o.business_user_id,
-            -- The scheduled pickup, as the Manager assigned it. DATE_FORMAT so
-            -- the date cannot reach the app as a timestamp the phone shifts
-            -- into another day -- the same reason the Manager tab formats it.
-            DATE_FORMAT(o.assigned_pickup_date, '%Y-%m-%d') AS assigned_pickup_date,
-            o.assigned_pickup_time,
+            -- The pickup AND the delivery; see ORDER_SCHEDULE_SQL.
+            ${ORDER_SCHEDULE_SQL},
             TIMESTAMPDIFF(MINUTE, rj.held_at, NOW()) AS held_minutes,
             (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
             (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity
