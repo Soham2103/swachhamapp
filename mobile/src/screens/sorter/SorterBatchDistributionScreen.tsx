@@ -13,7 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS, SHADOWS } from '../../constants/theme';
 import { extractErrorMessage } from '../../services/api';
 import sorterBatchApi, { BatchProposal, ProposedBatch } from '../../services/sorterBatchApi';
-import { BATCH_GROUP_META, utilizationColor } from './batchMeta';
+import { batchCategoryMeta, utilizationColor } from './batchMeta';
 
 /**
  * PROPOSED BATCH DISTRIBUTION — the review step.
@@ -253,16 +253,24 @@ export default function SorterBatchDistributionScreen({ navigation, route }: any
 
 /** One machine's proposed load. */
 function BatchCard({ batch }: { batch: ProposedBatch }) {
-  const group = BATCH_GROUP_META[batch.washing_group];
+  /*
+   * THE CATEGORY, NOT THE GROUP ALONE.
+   *
+   * A drum is one washing group AND one colour pool, so there are four loads
+   * on this floor and not two. This pill read "TOWEL" on a white towel load
+   * and "TOWEL" on a coloured one — identical cards for the one distinction a
+   * sorter must never get wrong, with the two drums standing side by side.
+   */
+  const category = batchCategoryMeta(batch.washing_group, batch.cloth_colour);
   return (
-    <View style={[styles.batchCard, { borderTopColor: group.color }]}>
+    <View style={[styles.batchCard, { borderTopColor: category.color }]}>
       <View style={styles.batchHeader}>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={styles.batchMachine}>{batch.machine_name}</Text>
           <Text style={styles.batchCapacity}>{batch.capacity_kg} KG</Text>
         </View>
-        <View style={[styles.groupPill, { backgroundColor: group.color }]}>
-          <Text style={styles.groupPillText}>{group.label}</Text>
+        <View style={[styles.groupPill, { backgroundColor: category.color }]}>
+          <Text style={styles.groupPillText}>{category.label}</Text>
         </View>
       </View>
 

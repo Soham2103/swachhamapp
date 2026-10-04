@@ -33,17 +33,16 @@ export const MACHINE_STATUS_META: Record<MachineStatus, { label: string; color: 
   COMPLETED: { label: 'COMPLETED', color: COLORS.Primary },
 };
 
-/**
- * The two washing groups.
+/*
+ * BATCH_GROUP_META IS GONE, deliberately.
  *
- * Towels are given their own colour deliberately: on a distribution screen
- * the one rule that must never be got wrong is that a towel load contains
- * nothing else, and a glance should be enough to see it.
+ * It labelled a load by its washing group alone, which was true when a drum
+ * was only TOWEL or GENERAL. A drum is now a group AND a colour pool, and
+ * every screen that showed the group has moved to `batchCategoryMeta` below.
+ * Keeping it would leave a second, now-incomplete source of the same labels
+ * for the next screen to be written against — and its "GENERAL" disagreed
+ * with the "CLOTH" the floor is shown.
  */
-export const BATCH_GROUP_META: Record<WashingGroup, { label: string; color: string }> = {
-  TOWEL: { label: 'TOWEL', color: COLORS.Info },
-  GENERAL: { label: 'GENERAL', color: COLORS.Primary },
-};
 
 /**
  * THE FOUR LOADS THERE ACTUALLY ARE.

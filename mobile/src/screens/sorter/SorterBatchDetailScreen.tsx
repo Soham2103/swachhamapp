@@ -20,7 +20,7 @@ import sorterBatchApi, {
   BatchScanStatus,
   BatchStatus,
 } from '../../services/sorterBatchApi';
-import { BATCH_GROUP_META, BATCH_STATUS_META, utilizationColor } from './batchMeta';
+import { batchCategoryMeta, BATCH_STATUS_META, utilizationColor } from './batchMeta';
 import { buildBatchTagsHtml } from '../../utils/batchTagsHtml';
 import { generateBatchDetailsPdf } from '../../utils/batchDetailsPdf';
 
@@ -189,7 +189,10 @@ export default function SorterBatchDetailScreen({ navigation, route }: any) {
     );
   }
 
-  const group = BATCH_GROUP_META[batch.washing_group];
+  /* The load's CATEGORY — group and colour pool together. See the note on
+     BatchCard in SorterBatchDistributionScreen: "TOWEL" alone cannot tell a
+     white drum from a coloured one. */
+  const group = batchCategoryMeta(batch.washing_group, batch.cloth_colour);
   const status = BATCH_STATUS_META[batch.status];
   const step = NEXT_STATUS[batch.status];
   const canScan = ['CONFIRMED', 'IN_MACHINE', 'WASHING'].includes(batch.status);

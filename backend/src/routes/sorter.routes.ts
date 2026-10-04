@@ -760,6 +760,29 @@ router.post('/batches/confirm', async (req: Request, res: Response, next: NextFu
           ? lines.map((line: any) => ({
               orderItemId: String(line?.orderItemId ?? line?.order_item_id ?? ''),
               quantity: Number(line?.quantity),
+              /*
+               * WHICH POOL, CARRIED THROUGH.
+               *
+               * This was dropped here. The app has sent `clothColour` since
+               * colour became a second pool, `ConfirmBatchLine` has always
+               * declared it, and `confirmBatches` reads it — but this mapper
+               * rebuilt each line from two fields and silently discarded the
+               * third, so every line arrived with no colour and took the
+               * "omitted means WHITE" default.
+               *
+               * What that looked like: a drum the SERVER had itself proposed
+               * as a coloured load was then refused by the server, because it
+               * went looking for the pieces in the white pool — "Every white
+               * piece of Face Towel is already in a batch" on an order whose
+               * white pieces genuinely were all washed, while its ten
+               * COLOURED pieces sat waiting. REGENERATE could not help: the
+               * proposal was right every time and was dropped on the way back.
+               *
+               * `toClothColour` in the service normalises and defaults, so
+               * anything unrecognised still reads as white and a caller that
+               * sends nothing is unaffected.
+               */
+              clothColour: line?.clothColour ?? line?.cloth_colour,
             }))
           : undefined,
         orderItemIds: Array.isArray(ids) ? ids.map((id: any) => String(id)) : [],

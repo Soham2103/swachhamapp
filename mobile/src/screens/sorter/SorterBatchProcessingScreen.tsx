@@ -19,7 +19,7 @@ import sorterBatchApi, {
   Machine,
   MachineStatus,
 } from '../../services/sorterBatchApi';
-import { batchCategoryMeta, BATCH_CATEGORIES, BATCH_GROUP_META, MACHINE_STATUS_META, BATCH_STATUS_META } from './batchMeta';
+import { batchCategoryMeta, BATCH_CATEGORIES, MACHINE_STATUS_META, BATCH_STATUS_META } from './batchMeta';
 
 /**
  * Batch Processing — the entry point of the new workflow.
