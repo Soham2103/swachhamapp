@@ -17,8 +17,8 @@ import {
   PICKUP_TIMES,
   PICKUP_SLOTS,
   pickupWindowFor,
-  provisionalPickup,
 } from '../src/services/pickupSlot.service';
+import { getBusinessNow, addDays } from '../src/utils/istTime';
 import {
   sweepUnacceptedOrders,
   AUTO_APPROVE_AFTER_MS,
@@ -172,7 +172,10 @@ async function main() {
       `${early} accepted on the early sweep`);
 
     /* -- Wait it out -- */
-    console.log(`        (waiting out the ${Math.round(AUTO_APPROVE_AFTER_MS / 1000)}s grace period)`);
+    console.log(
+      `        (the grace period is ${Math.round(AUTO_APPROVE_AFTER_MS / 60000)} minute(s); `
+        + 'the booking is aged past it rather than waited out)'
+    );
     await query(
       `UPDATE orders SET created_at = DATE_SUB(NOW(), INTERVAL ? SECOND) WHERE id = ?`,
       [Math.round(AUTO_APPROVE_AFTER_MS / 1000) + 5, order.id]
@@ -210,11 +213,22 @@ async function main() {
       !!row.assigned_pickup_date && !!row.assigned_pickup_time,
       `${row.assigned_pickup_date} ${row.assigned_pickup_time}`);
 
-    const expected = await provisionalPickup();
-    check('which is the provisional pickup the booking already had',
-      row.assigned_pickup_date === expected.date
-        && row.assigned_pickup_time === expected.slot.start.slice(0, 5),
-      `${row.assigned_pickup_date} ${row.assigned_pickup_time} vs ${expected.date} ${expected.slot.start.slice(0, 5)}`);
+    /*
+     * THE SOONEST COLLECTION THAT CAN STILL BE MADE, not the placeholder the
+     * booking was created with. It used to take the provisional pickup --
+     * tomorrow at nine -- which meant an order placed mid-morning waited a
+     * day because nobody watched the queue for five minutes.
+     */
+    const now = await getBusinessNow();
+    const soonest = PICKUP_TIMES.find((t) => t.minutes > now.minutes + 1) ?? PICKUP_TIMES[0];
+    const rolled = soonest.minutes <= now.minutes;
+    check('the collection is the very next assignable time, not tomorrow',
+      row.assigned_pickup_time === soonest.id
+        && row.assigned_pickup_date === (rolled ? addDays(now.date, 1) : now.date),
+      `${row.assigned_pickup_date} ${row.assigned_pickup_time}, now ${now.date} ${now.minutes}m`);
+    check('and it is still ahead of the clock, never a time already gone',
+      rolled || soonest.minutes > now.minutes,
+      `${soonest.label} against ${Math.floor(now.minutes / 60)}:${String(now.minutes % 60).padStart(2, '0')}`);
 
     const history = await query<any>(
       `SELECT status, changed_by, notes FROM order_status_history

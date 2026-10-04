@@ -2,11 +2,11 @@ import { query } from '../config/database';
 import { logger } from '../utils/logger';
 import { acceptOrder, PENDING_STATUS } from './managerOrderApproval.service';
 import {
-  provisionalPickup,
   PICKUP_TIMES,
   PickupTime,
   formatClockLabel,
 } from './pickupSlot.service';
+import { getBusinessNow, addDays } from '../utils/istTime';
 
 /**
  * A BOOKING NOBODY ACCEPTED IN TIME IS ACCEPTED FOR THEM.
@@ -32,10 +32,15 @@ import {
 /**
  * How long a booking may wait before it is accepted automatically.
  *
- * One minute, as specified. Short enough that an order never stalls; long
- * enough that someone watching the queue gets first refusal.
+ * FIVE MINUTES. It was one, which turned out to be too little: a Manager
+ * who is mid-task has no realistic chance of reaching the queue and naming
+ * a collection time of their own inside a minute, so the timer was taking
+ * nearly every order. Five is long enough to be a genuine first refusal and
+ * short enough that nothing stalls -- and it is the window the customer is
+ * already promised when they place the order ("please wait up to 5
+ * minutes").
  */
-export const AUTO_APPROVE_AFTER_MS = 60 * 1000;
+export const AUTO_APPROVE_AFTER_MS = 5 * 60 * 1000;
 
 /**
  * How often the queue is looked at.
@@ -53,52 +58,36 @@ function nextAssignableTime(afterMinutes: number): PickupTime {
 }
 
 /**
- * The collection an automatic acceptance should name.
+ * The collection an automatic acceptance should name: THE VERY NEXT ONE.
  *
- * THE ONE THE ORDER ALREADY CARRIES, wherever possible. Every booking is
- * created with a provisional pickup -- tomorrow, first thing -- and that is
- * what the business was told when they placed it, so honouring it is both
- * the least surprising answer and the one a Manager would most likely have
- * chosen. It is only replaced when it can no longer be assigned, which means
- * it has gone past: an order that sat through its own pickup time gets the
- * next one that is still ahead.
+ * Not the provisional pickup the booking was created with. That is tomorrow
+ * at nine, a placeholder meaning "a Manager has not chosen yet" -- and
+ * honouring it meant an order placed at ten in the morning was collected the
+ * following day because nobody happened to be watching the queue for five
+ * minutes. The point of accepting automatically is that the order keeps
+ * moving, so it is given the soonest collection that can still be made.
+ *
+ * A MINUTE OF HEADROOM. The offers are half-hourly and the sweep runs every
+ * fifteen seconds, so the next mark can be moments away; `resolvePickupAssignment`
+ * refuses a time that has already passed, and choosing one that lapses between
+ * here and the write would fail the acceptance for no reason. Taking the next
+ * mark more than a minute out costs at most one extra half hour and cannot
+ * race the clock.
+ *
+ * PAST MIDNIGHT IT ROLLS OVER, which only arises in the last half hour of the
+ * day now that a Manager may assign round the clock.
  */
-async function pickupForAutoAccept(orderId: string): Promise<{ date: string; timeId: string }> {
-  const existing = await query<{ scheduled_date: string; time_slot_start: string }>(
-    `SELECT DATE_FORMAT(scheduled_date, '%Y-%m-%d') AS scheduled_date,
-            TIME_FORMAT(time_slot_start, '%H:%i') AS time_slot_start
-       FROM pickups
-      WHERE order_id = ?
-      ORDER BY id DESC
-      LIMIT 1`,
-    [orderId]
-  );
+async function pickupForAutoAccept(): Promise<{ date: string; timeId: string }> {
+  const now = await getBusinessNow();
+  const next = nextAssignableTime(now.minutes + 1);
 
-  const row = existing.rows[0];
-  const fallback = await provisionalPickup();
-
-  if (!row) {
-    return { date: fallback.date, timeId: fallback.slot.start.slice(0, 5) };
-  }
-
-  /*
-   * The stored window's START is the moment to assign. A booked slot is two
-   * hours wide and the assignment is a single time, so the slot's opening is
-   * the appointment inside it -- which is also exactly what the provisional
-   * pickup means.
-   */
-  const offered = PICKUP_TIMES.find((time) => time.id === row.time_slot_start);
-  if (offered && row.scheduled_date >= fallback.date) {
-    return { date: row.scheduled_date, timeId: offered.id };
-  }
-
-  /*
-   * Either the stored time is not one that can be assigned, or the date has
-   * gone by. Tomorrow, at the hour the booking would have had, which
-   * `provisionalPickup` already decides.
-   */
-  const time = offered ?? nextAssignableTime(-1);
-  return { date: fallback.date, timeId: time.id };
+  // `nextAssignableTime` wraps to the first offer of the day when nothing is
+  // left today; that offer belongs to tomorrow.
+  const rolledOver = next.minutes <= now.minutes;
+  return {
+    date: rolledOver ? addDays(now.date, 1) : now.date,
+    timeId: next.id,
+  };
 }
 
 /**
@@ -126,7 +115,7 @@ export async function sweepUnacceptedOrders(): Promise<number> {
   let accepted = 0;
   for (const order of due.rows) {
     try {
-      const pickup = await pickupForAutoAccept(String(order.id));
+      const pickup = await pickupForAutoAccept();
       await acceptOrder(String(order.id), null, {
         pickupDate: pickup.date,
         pickupTime: pickup.timeId,
