@@ -4,6 +4,8 @@ import { useNavigation } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS, SHADOWS } from '../../constants/theme';
 import DemoBadge from '../demo/DemoBadge';
+import BusinessNotificationBell from './BusinessNotificationBell';
+import { useAuthStore } from '../../store/authStore';
 
 interface Props {
   /**
@@ -40,6 +42,7 @@ interface Props {
  */
 export default function BusinessHeader({ title, subtitle, onBack, action }: Props) {
   const navigation = useNavigation<any>();
+  const isBusiness = useAuthStore((state) => state.userType) === 'business';
 
   /**
    * Jumps straight to the Home page. The catalogue screens this header sits on
@@ -68,7 +71,26 @@ export default function BusinessHeader({ title, subtitle, onBack, action }: Prop
           resizeMode="contain"
           accessibilityLabel="Swachham"
         />
-        {action ? <View style={styles.actionWrap}>{action}</View> : null}
+        {/*
+          THE BELL IS PART OF THE HEADER, so every Business screen has it
+          without each one remembering to add it -- which is how the message
+          list ended up reachable only through a clipboard icon on Orders,
+          labelled for something else.
+
+          ONLY FOR A BUSINESS SESSION. This header is also used by the
+          catalogue screens in the CUSTOMER stack, and those endpoints are
+          business-only: showing it there would be a bell that 401s. The
+          screen it opens is registered in the Business stack alone, so even
+          the navigation would not resolve.
+
+          It sits LEFT of any screen-specific action, so a screen that
+          already has one (Orders has pickup approvals) keeps that control
+          in the position operators already reach for.
+        */}
+        <View style={styles.actionWrap}>
+          {isBusiness ? <BusinessNotificationBell /> : null}
+          {action}
+        </View>
         {/* The demo marker, tucked at the leading edge of the brand row so it
             is present on every Business screen without taking a line of its
             own. It renders NOTHING in a production build. */}
@@ -153,10 +175,16 @@ const styles = StyleSheet.create({
     left: SPACING.md,
     bottom: SPACING.xs,
   },
+  /* A row now, because the bell sits beside whatever action the screen
+     brings. Still absolutely positioned, so it cannot push the brand mark
+     off centre however many controls end up here. */
   actionWrap: {
     position: 'absolute',
     right: SPACING.md,
     top: SPACING.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs,
   },
   titleRow: {
     flexDirection: 'row',

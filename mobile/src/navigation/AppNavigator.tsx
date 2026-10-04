@@ -144,6 +144,8 @@ import BusinessOrderTrackingScreen
 
 import BusinessDoorTicketsScreen
   from '../screens/business/BusinessDoorTicketsScreen';
+import BusinessNotificationsScreen
+  from '../screens/business/BusinessNotificationsScreen';
 
 
 // =========================================================
@@ -594,6 +596,11 @@ function BusinessHomeStack() {
       {/* Rider tickets (uncounted pickups and quantity mismatches), reached
           from the top of Tickets as well as from the Your Orders header. */}
       <Stack.Screen name="BusinessDoorTicketsScreen" component={BusinessDoorTicketsScreen} />
+      {/* The notification list, behind the bell in the Business header. It
+          is registered in BOTH Business stacks because the bell is on every
+          Business screen, and a screen reached from a header has to resolve
+          whichever stack that header is currently inside. */}
+      <Stack.Screen name="BusinessNotifications" component={BusinessNotificationsScreen} />
     </Stack.Navigator>
   );
 }
@@ -610,6 +617,11 @@ function BusinessOrdersStack() {
       {/* Where a business answers a rider who collected without counting.
           Reached from the Your Orders header; a rider is blocked until it is. */}
       <Stack.Screen name="BusinessDoorTicketsScreen" component={BusinessDoorTicketsScreen} />
+      {/* The notification list, behind the bell in the Business header. It
+          is registered in BOTH Business stacks because the bell is on every
+          Business screen, and a screen reached from a header has to resolve
+          whichever stack that header is currently inside. */}
+      <Stack.Screen name="BusinessNotifications" component={BusinessNotificationsScreen} />
     </Stack.Navigator>
   );
 }
