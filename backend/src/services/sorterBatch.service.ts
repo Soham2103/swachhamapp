@@ -1505,6 +1505,88 @@ async function updateBatchStatus(
   }
 }
 
+/**
+ * EMPTIES EVERY MACHINE, IN ONE ACTION.
+ *
+ * The shop floor's reset. A load abandoned mid-cycle -- a batch confirmed
+ * and never started, a machine left reading IN_USE after a restart -- holds
+ * its pieces out of the eligible pool and its drum out of the next
+ * optimisation, and until now the only way back was to cancel each batch by
+ * hand and then put each machine right.
+ *
+ * IT IS A CANCELLATION, NOT A NEW KIND OF ENDING. Each live batch goes
+ * through `updateBatchStatus(..., 'CANCELLED')` -- the same transition, the
+ * same transaction, the same release of lines and garments back to the
+ * pool, the same audit row. Nothing here knows how a batch is cancelled;
+ * it only decides which ones to cancel.
+ *
+ * A COMPLETED BATCH IS LEFT ALONE. Its pieces were washed, so releasing
+ * them would offer finished laundry for washing again. "Empty" means
+ * nothing is in a drum now, not that the day never happened.
+ *
+ * MACHINES ARE FREED LAST, and only those still reading IN_USE. Cancelling
+ * a batch already frees the drum it was in; this catches the one with no
+ * batch behind it, which is the state that cannot be fixed from the batch
+ * screen at all. A machine in MAINTENANCE or OFFLINE is deliberately not
+ * touched -- it is out of service for a reason that has nothing to do with
+ * what was in it.
+ */
+async function emptyAllMachines(sorterUserId: string): Promise<{
+  cancelled_batches: string[];
+  released_items: number;
+  machines_freed: number;
+  machines: MachineRecord[];
+}> {
+  const live = await query<{ id: string; batch_number: string }>(
+    `SELECT id, batch_number FROM laundry_batches
+      WHERE status IN ('PROPOSED', 'CONFIRMED', 'IN_MACHINE', 'WASHING')
+      ORDER BY id`
+  );
+
+  const cancelled: string[] = [];
+  let released = 0;
+  for (const batch of live.rows) {
+    /*
+     * One at a time, each in its own transaction. A batch that cannot be
+     * cancelled -- someone finished it in the same second -- must not stop
+     * the rest of the floor being cleared.
+     */
+    const held = await query<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM batch_order_items
+        WHERE batch_id = ? AND active_order_item_id IS NOT NULL`,
+      [String(batch.id)]
+    );
+    try {
+      await updateBatchStatus(String(batch.id), 'CANCELLED', sorterUserId);
+      cancelled.push(batch.batch_number);
+      released += Number(held.rows[0]?.n ?? 0);
+    } catch (error) {
+      logger.warn(
+        `[BatchOptimizer] ${batch.batch_number} could not be emptied: `
+          + (error instanceof Error ? error.message : String(error))
+      );
+    }
+  }
+
+  const freed = await query(
+    `UPDATE machines SET status = 'AVAILABLE', updated_at = NOW() WHERE status = 'IN_USE'`
+  );
+  const machinesFreed = Number((freed as any).affectedRows ?? 0);
+
+  logger.info(
+    `[BatchOptimizer] floor emptied by user ${sorterUserId}: `
+      + `${cancelled.length} batch(es) cancelled, ${released} line(s) released, `
+      + `${machinesFreed} machine(s) freed`
+  );
+
+  return {
+    cancelled_batches: cancelled,
+    released_items: released,
+    machines_freed: machinesFreed,
+    machines: await listMachines(),
+  };
+}
+
 /** Sets a machine's status directly, for maintenance and the like. */
 async function updateMachineStatus(
   machineId: string,
@@ -1832,6 +1914,7 @@ export {
   getBatchById,
   updateBatchStatus,
   updateMachineStatus,
+  emptyAllMachines,
   getBatchScanStatus,
   scanBatchGarment,
   WINDOW as OPTIMIZATION_WINDOW,

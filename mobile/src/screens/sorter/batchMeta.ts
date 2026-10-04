@@ -1,5 +1,7 @@
 import { COLORS } from '../../constants/theme';
-import { BatchStatus, MachineStatus, WashingGroup } from '../../services/sorterBatchApi';
+import {
+  BatchStatus, MachineStatus, WashingGroup, ClothColour,
+} from '../../services/sorterBatchApi';
 
 /**
  * How the batch vocabulary is labelled and coloured across the batch screens.
@@ -42,6 +44,59 @@ export const BATCH_GROUP_META: Record<WashingGroup, { label: string; color: stri
   TOWEL: { label: 'TOWEL', color: COLORS.Info },
   GENERAL: { label: 'GENERAL', color: COLORS.Primary },
 };
+
+/**
+ * THE FOUR LOADS THERE ACTUALLY ARE.
+ *
+ * A batch is one washing group AND one colour pool, so the floor runs four
+ * kinds of load, not two. The screens showed only the group, which meant a
+ * white towel drum and a coloured towel drum both read "TOWEL" -- the one
+ * distinction a sorter must not get wrong was the one not on the card.
+ *
+ * The colour carries the colour: a coloured load is warm, a white load
+ * keeps the group's own colour, so which pool a drum belongs to is legible
+ * before the words are read.
+ */
+export const BATCH_CATEGORY_META: Record<
+  WashingGroup,
+  Record<ClothColour, { label: string; color: string }>
+> = {
+  TOWEL: {
+    WHITE: { label: 'TOWEL', color: COLORS.Info },
+    COLOUR: { label: 'TOWEL COLOUR', color: COLORS.Warning },
+  },
+  GENERAL: {
+    // "CLOTH" on screen, GENERAL in the column. The stored value is not
+    // renamed -- every reader of it would have to change, for a word.
+    WHITE: { label: 'CLOTH', color: COLORS.Primary },
+    COLOUR: { label: 'CLOTH COLOUR', color: COLORS.Warning },
+  },
+};
+
+/** The label and colour for a load, from its group and its pool. */
+export function batchCategoryMeta(
+  group: WashingGroup,
+  colour: ClothColour | null | undefined
+) {
+  const byColour = BATCH_CATEGORY_META[group] ?? BATCH_CATEGORY_META.GENERAL;
+  // Anything but COLOUR is white, the same rule the server applies, so a
+  // missing value from an older server reads as the white pool rather than
+  // as nothing at all.
+  return String(colour ?? '').toUpperCase() === 'COLOUR' ? byColour.COLOUR : byColour.WHITE;
+}
+
+/** All four, in the order the floor thinks of them. */
+export const BATCH_CATEGORIES: Array<{
+  washing_group: WashingGroup;
+  cloth_colour: ClothColour;
+  label: string;
+  color: string;
+}> = [
+  { washing_group: 'TOWEL', cloth_colour: 'WHITE', ...BATCH_CATEGORY_META.TOWEL.WHITE },
+  { washing_group: 'TOWEL', cloth_colour: 'COLOUR', ...BATCH_CATEGORY_META.TOWEL.COLOUR },
+  { washing_group: 'GENERAL', cloth_colour: 'WHITE', ...BATCH_CATEGORY_META.GENERAL.WHITE },
+  { washing_group: 'GENERAL', cloth_colour: 'COLOUR', ...BATCH_CATEGORY_META.GENERAL.COLOUR },
+];
 
 /** A utilisation percentage, coloured by how well the drum is filled. */
 export function utilizationColor(percentage: number): string {

@@ -39,6 +39,7 @@ import {
   listMachines,
   getBatchById,
   updateBatchStatus,
+  emptyAllMachines,
   updateMachineStatus,
   getBatchScanStatus,
   scanBatchGarment,
@@ -827,6 +828,34 @@ router.patch('/batches/:id/status', async (req: Request, res: Response, next: Ne
     const authReq = req as AuthenticatedRequest;
     const batch = await updateBatchStatus(req.params.id, req.body?.status, authReq.user!.id);
     sendSuccess(res, batch, `Batch ${batch.batch_number} is now ${batch.status}`);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * EMPTY ALL MACHINES — the shop floor's reset, in one action.
+ *
+ * Cancels every live batch, which releases its lines and garments back to
+ * the eligible pool exactly as cancelling one by hand does, and frees any
+ * machine still reading IN_USE. Completed batches are left alone: their
+ * pieces were washed, and offering them for washing again is the one thing
+ * this must not do.
+ *
+ * A POST, not a DELETE: nothing is deleted. Every batch keeps its row and
+ * its history; it is the drums that are emptied.
+ */
+router.post('/batches/empty-all', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const authReq = req as AuthenticatedRequest;
+    const result = await emptyAllMachines(authReq.user!.id);
+    sendSuccess(
+      res,
+      result,
+      result.cancelled_batches.length === 0 && result.machines_freed === 0
+        ? 'Every machine was already empty.'
+        : `Emptied ${result.machines_freed || result.cancelled_batches.length} machine(s).`
+    );
   } catch (error) {
     next(error);
   }

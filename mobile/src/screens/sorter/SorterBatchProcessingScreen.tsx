@@ -7,6 +7,7 @@ import {
   ScrollView,
   ActivityIndicator,
   RefreshControl,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,7 +19,7 @@ import sorterBatchApi, {
   Machine,
   MachineStatus,
 } from '../../services/sorterBatchApi';
-import { BATCH_GROUP_META, MACHINE_STATUS_META, BATCH_STATUS_META } from './batchMeta';
+import { batchCategoryMeta, BATCH_CATEGORIES, BATCH_GROUP_META, MACHINE_STATUS_META, BATCH_STATUS_META } from './batchMeta';
 
 /**
  * Batch Processing — the entry point of the new workflow.
@@ -38,6 +39,7 @@ export default function SorterBatchProcessingScreen({ navigation }: any) {
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
+  const [isEmptying, setIsEmptying] = useState(false);
   const [error, setError] = useState('');
 
   /** The counts and the machine states. A read — never an optimisation. */
@@ -83,6 +85,55 @@ export default function SorterBatchProcessingScreen({ navigation }: any) {
     } finally {
       setIsStarting(false);
     }
+  };
+
+  /**
+   * EMPTY ALL MACHINES.
+   *
+   * The floor's reset, for a load abandoned mid-cycle or a drum left
+   * reading IN USE after a restart: either holds its pieces out of the
+   * eligible pool and its machine out of the next optimisation, and until
+   * now the only way back was to cancel each batch by hand.
+   *
+   * CONFIRMED FIRST, because it cancels live batches. What it does NOT do
+   * is throw laundry away -- every released piece goes back into the pool
+   * to be batched again -- and the dialog says so, because "empty all
+   * machines" sounds far more destructive than it is.
+   */
+  const handleEmptyAll = () => {
+    if (isEmptying) return;
+    Alert.alert(
+      'Empty all machines?',
+      'Every load still in a machine will be cancelled and its items put back in '
+        + 'the waiting list, ready to be batched again. Finished loads are not touched.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Empty all',
+          style: 'destructive',
+          onPress: async () => {
+            setIsEmptying(true);
+            setError('');
+            try {
+              const response = await sorterBatchApi.emptyAllMachines();
+              const result = response.data;
+              Alert.alert(
+                'Machines emptied',
+                result.cancelled_batches.length === 0 && result.machines_freed === 0
+                  ? 'Every machine was already empty.'
+                  : `${result.cancelled_batches.length} load(s) cancelled and `
+                    + `${result.released_items} item line(s) put back in the waiting list.`
+              );
+              await load();
+            } catch (err: any) {
+              setError(extractErrorMessage(err, 'Could not empty the machines'));
+            } finally {
+              setIsEmptying(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const approvedReady = eligibility?.approved_orders_ready ?? 0;
@@ -138,6 +189,42 @@ export default function SorterBatchProcessingScreen({ navigation }: any) {
               </Text>
             </View>
 
+            {/* ---- THE FOUR LOADS ----
+                A batch is one washing group AND one colour pool, so the
+                floor runs four kinds of load. The screen showed only the
+                two groups, which left a sorter to work out what was waiting
+                in each pool from the lines list. All four are named here,
+                with what is waiting in each, and a pool with nothing in it
+                still appears -- an empty category is information, and
+                hiding it makes the set look like whatever happens to be
+                busy today. */}
+            <Text style={styles.sectionTitle}>WAITING BY CATEGORY</Text>
+            <View style={styles.categoryGrid}>
+              {BATCH_CATEGORIES.map((category) => {
+                const lines = (eligibility?.lines || []).filter(
+                  (line) =>
+                    line.washing_group === category.washing_group
+                    && line.cloth_colour === category.cloth_colour
+                );
+                const pieces = lines.reduce((sum, line) => sum + Number(line.quantity || 0), 0);
+                const weight = lines.reduce((sum, line) => sum + Number(line.weight_kg || 0), 0);
+                return (
+                  <View
+                    key={`${category.washing_group}-${category.cloth_colour}`}
+                    style={[styles.categoryCard, { borderLeftColor: category.color }]}
+                  >
+                    <Text style={[styles.categoryLabel, { color: category.color }]}>
+                      {category.label}
+                    </Text>
+                    <Text style={styles.categoryValue}>
+                      {pieces} piece{pieces === 1 ? '' : 's'}
+                    </Text>
+                    <Text style={styles.categoryMeta}>{weight.toFixed(2)} kg</Text>
+                  </View>
+                );
+              })}
+            </View>
+
             {/* ---- The three machines ---- */}
             <Text style={styles.sectionTitle}>AVAILABLE MACHINES</Text>
             {(eligibility?.machines || []).map((machine) => (
@@ -159,6 +246,28 @@ export default function SorterBatchProcessingScreen({ navigation }: any) {
                 <>
                   <Ionicons name="git-branch-outline" size={22} color={COLORS.Surface} />
                   <Text style={styles.startButtonText}>START BATCH</Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            {/* EMPTY ALL MACHINES, under Start Batch and visibly secondary:
+                it is the reset, not the day's work. Ghosted rather than
+                red -- it cancels loads but throws nothing away, and the
+                confirmation says so. */}
+            <TouchableOpacity
+              style={[styles.emptyAllButton, isEmptying && styles.emptyAllButtonBusy]}
+              onPress={handleEmptyAll}
+              disabled={isEmptying}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityLabel="Empty all machines"
+            >
+              {isEmptying ? (
+                <ActivityIndicator size="small" color={COLORS.Error} />
+              ) : (
+                <>
+                  <Ionicons name="refresh-circle-outline" size={18} color={COLORS.Error} />
+                  <Text style={styles.emptyAllText}>EMPTY ALL MACHINES</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -206,9 +315,20 @@ export default function SorterBatchProcessingScreen({ navigation }: any) {
                       <Text style={styles.pillText}>{BATCH_STATUS_META[batch.status].label}</Text>
                     </View>
                   </View>
+                  {/* THE LOAD'S FULL CATEGORY, not just its group. A white
+                      towel drum and a coloured towel drum both read "TOWEL"
+                      before this, which is the one distinction on the floor
+                      that must not be guessed at. */}
                   <Text style={styles.batchLine}>
                     {batch.machine_name} · {batch.capacity_kg} KG ·{' '}
-                    {BATCH_GROUP_META[batch.washing_group].label}
+                    <Text
+                      style={{
+                        color: batchCategoryMeta(batch.washing_group, batch.cloth_colour).color,
+                        fontWeight: '700',
+                      }}
+                    >
+                      {batchCategoryMeta(batch.washing_group, batch.cloth_colour).label}
+                    </Text>
                   </Text>
                   <Text style={styles.batchLine}>
                     {batch.total_weight_kg} / {batch.capacity_kg} kg ·{' '}
@@ -369,6 +489,56 @@ const styles = StyleSheet.create({
     ...SHADOWS.light,
   },
   startButtonDisabled: { backgroundColor: COLORS.TextSecondary, opacity: 0.6 },
+  emptyAllButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    minHeight: 46,
+    marginTop: SPACING.sm,
+    borderRadius: BORDER_RADIUS.md,
+    borderWidth: 1,
+    borderColor: COLORS.Error,
+    backgroundColor: COLORS.Surface,
+  },
+  emptyAllButtonBusy: { opacity: 0.7 },
+  emptyAllText: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: 'bold',
+    letterSpacing: 0.5,
+    color: COLORS.Error,
+  },
+  /* The four loads, two to a row. */
+  categoryGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm },
+  categoryCard: {
+    flexGrow: 1,
+    flexBasis: '46%',
+    backgroundColor: COLORS.Surface,
+    borderRadius: BORDER_RADIUS.md,
+    borderWidth: 1,
+    borderColor: COLORS.Border,
+    borderLeftWidth: 4,
+    padding: SPACING.sm,
+  },
+  categoryLabel: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: 11,
+    fontWeight: 'bold',
+    letterSpacing: 0.5,
+  },
+  categoryValue: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.base,
+    fontWeight: 'bold',
+    color: COLORS.TextPrimary,
+    marginTop: 2,
+  },
+  categoryMeta: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: 11,
+    color: COLORS.TextSecondary,
+  },
   startButtonText: {
     fontFamily: TYPOGRAPHY.fontFamily,
     fontSize: TYPOGRAPHY.sizes.lg,

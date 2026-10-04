@@ -149,6 +149,8 @@ export interface BatchRecord {
   machine_name: string;
   capacity_kg: number;
   washing_group: WashingGroup;
+  /** Which pool this drum is. With the group, it is one of the four loads. */
+  cloth_colour: ClothColour;
   total_weight_kg: number;
   item_count: number;
   status: BatchStatus;
@@ -207,7 +209,15 @@ export interface BatchScanResult {
   message: string;
 }
 
-export const sorterBatchApi = {
+export interface EmptyAllResult {
+  /** The batch numbers that were cancelled to clear the drums. */
+  cancelled_batches: string[];
+  released_items: number;
+  machines_freed: number;
+  machines: Machine[];
+}
+
+const sorterBatchApi = {
   /**
    * How much approved laundry is waiting, and what the machines are doing.
    *
@@ -265,6 +275,19 @@ export const sorterBatchApi = {
   },
 
   /** The batches on the floor. `status` narrows the list. */
+  /**
+   * EMPTY ALL MACHINES. Cancels every live batch -- which releases its
+   * pieces back to the eligible pool, exactly as cancelling one by hand
+   * does -- and frees any machine left reading IN USE. Completed batches
+   * are left alone; their laundry was washed.
+   */
+  emptyAllMachines: async (): Promise<ApiResponse<EmptyAllResult>> => {
+    const response = await apiClient.post<ApiResponse<EmptyAllResult>>(
+      '/api/sorter/batches/empty-all'
+    );
+    return response.data;
+  },
+
   getBatches: async (status?: BatchStatus): Promise<ApiResponse<BatchRecord[]>> => {
     const response = await apiClient.get<ApiResponse<BatchRecord[]>>('/api/sorter/batches', {
       params: status ? { status } : undefined,
