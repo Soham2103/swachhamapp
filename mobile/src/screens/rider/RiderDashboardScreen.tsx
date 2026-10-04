@@ -515,6 +515,25 @@ function OfferCard({
           <Text style={styles.offerWeight}>{offer.weight_kg} kg</Text>
         ) : null}
       </View>
+      {/*
+        WHO THE JOB IS FOR, above the address.
+
+        An address alone tells a rider where to go but not who to ask for,
+        and in a town where several hotels share a road it does not even
+        settle which gate. `contact_name` is already resolved for this:
+        `dispatch.service` fills it with the ESTABLISHMENT name on a business
+        order and the customer's name on a customer one, so nothing is
+        decided here beyond showing it.
+
+        The address stays exactly where it was. When there is no name -- an
+        older job, or a customer account with none on file -- the card reads
+        as it always did.
+      */}
+      {offer.contact_name ? (
+        <Text style={styles.offerName} numberOfLines={1}>
+          {offer.contact_name}
+        </Text>
+      ) : null}
       <Text style={styles.offerAddress} numberOfLines={2}>
         {offer.address_text || 'Address will be shown once accepted'}
       </Text>
@@ -589,9 +608,16 @@ function HeldCard({ job, onStart }: { job: HeldJob; onStart: () => void }) {
         </Text>
       </View>
 
+      {/* The name leads and the address follows it, the same way the offer
+          card reads. See the note there. */}
       <Text style={styles.jobTitle} numberOfLines={2}>
-        {job.address_text || job.order_number}
+        {job.contact_name || job.address_text || job.order_number}
       </Text>
+      {job.contact_name && job.address_text ? (
+        <Text style={styles.jobAddress} numberOfLines={2}>
+          {job.address_text}
+        </Text>
+      ) : null}
       <Text style={styles.jobMeta}>{job.order_number}</Text>
 
       <TouchableOpacity style={styles.startHeldButton} onPress={onStart} activeOpacity={0.85}>
@@ -632,9 +658,16 @@ function JobCard({ job, onPress }: { job: RiderJob; onPress: () => void }) {
       </View>
 
       <View style={{ flex: 1 }}>
+        {/* The name leads and the address follows it, the same way the offer
+            card reads. See the note there. */}
         <Text style={styles.jobTitle} numberOfLines={1}>
-          {job.address_text || job.order_number}
+          {job.contact_name || job.address_text || job.order_number}
         </Text>
+        {job.contact_name && job.address_text ? (
+          <Text style={styles.jobAddress} numberOfLines={1}>
+            {job.address_text}
+          </Text>
+        ) : null}
         <Text style={styles.jobMeta}>
           {job.order_number} · {JOB_STATUS_LABEL[job.status] || job.status}
         </Text>
@@ -1008,6 +1041,14 @@ const styles = StyleSheet.create({
     fontWeight: TYPOGRAPHY.weights.bold,
     color: COLORS.TextPrimary,
   },
+  /* The hotel or the customer, reading as the card's subject. Weighted
+     above the address below it, which keeps its own size and colour. */
+  offerName: {
+    fontSize: TYPOGRAPHY.sizes.base,
+    fontWeight: TYPOGRAPHY.weights.semibold,
+    color: COLORS.TextPrimary,
+    marginTop: 2,
+  },
   offerAddress: {
     fontSize: TYPOGRAPHY.sizes.sm,
     color: COLORS.TextSecondary,
@@ -1071,6 +1112,9 @@ const styles = StyleSheet.create({
     fontWeight: TYPOGRAPHY.weights.semibold,
     color: COLORS.TextPrimary,
   },
+  /* The address, under the name that now leads the card. Same size and
+     colour as the meta line, so the title keeps its weight alone. */
+  jobAddress: { fontSize: TYPOGRAPHY.sizes.sm, color: COLORS.TextSecondary, marginTop: 2 },
   jobMeta: { fontSize: TYPOGRAPHY.sizes.xs, color: COLORS.TextSecondary, marginTop: 2 },
   jobNavButton: {
     width: 38,
