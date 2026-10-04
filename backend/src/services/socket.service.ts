@@ -224,6 +224,20 @@ class SocketService {
     logger.debug(`[Socket] Emitted order-request:taken for order ${orderId}`);
   }
 
+  /**
+   * A booking has arrived and is waiting for someone to accept it.
+   *
+   * The opposite number of `emitOrderRequestTaken` above, to the same room
+   * for the same reason: a Manager and a Super Admin look at one queue, so
+   * a card that has just appeared should appear on both screens rather than
+   * waiting for whichever of them refreshes first.
+   */
+  emitOrderNeedsApproval(orderId: string, payload: object): void {
+    if (!this.io) return;
+    this.io.to('approvers').emit('order-request:pending', { orderId, ...payload });
+    logger.debug(`[Socket] Emitted order-request:pending for order ${orderId}`);
+  }
+
   /** The advisory that an order has been placed near a rider. */
   emitRiderAdvisory(riderId: string, payload: object): void {
     if (!this.io) return;

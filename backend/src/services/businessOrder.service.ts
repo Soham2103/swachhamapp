@@ -5,6 +5,7 @@ import { logger } from '../utils/logger';
 import { config } from '../config/env';
 import { getCart, BusinessCart } from './businessCart.service';
 import { assertComplete } from './businessCompleteness';
+import { alertApproversOfPendingOrder } from './approvalAlert.service';
 import { generateGarmentsForOrder } from './garment.service';
 import { OrderSchedule, resolveDeliverySchedule } from './pickupSlot.service';
 import { pickupAddressOf, OrderPickupAddress } from './manualAddress.service';
@@ -284,6 +285,19 @@ async function createOrder(
   // another's order.
   const businessId = String(ownerResult.rows[0].business_id);
   await assertComplete(businessId);
+
+  /*
+   * What to call this business when the approvers are told an order is
+   * waiting. The establishment name is what it trades as and is known by;
+   * `name` stands in when it has none, which is the fallback every other
+   * document in the system uses.
+   */
+  const businessNameRow = await query<{ display_name: string | null }>(
+    `SELECT COALESCE(NULLIF(establishment_name, ''), name) AS display_name
+       FROM businesses WHERE id = ?`,
+    [businessId]
+  );
+  const businessDisplayName = businessNameRow.rows[0]?.display_name ?? null;
   if (!cart.laundry_type) {
     throw new AppError('Laundry type has not been selected', 400);
   }
@@ -512,6 +526,25 @@ async function createOrder(
     await connection.commit();
 
     logger.info(`[BusinessOrderService] Order created: ${orderNumber} for business user ${businessUserId}`);
+
+    /*
+     * THE PEOPLE WHO CAN ACCEPT IT ARE TOLD, both roles, now.
+     *
+     * The booking is PENDING_APPROVAL and sits in a queue a Manager and a
+     * Super Admin share; until this, nothing reached out to either of them
+     * and the queue was somewhere they had to think to look.
+     *
+     * AFTER THE COMMIT AND NEVER AWAITED. The order exists and the business
+     * is about to be told so; a phone that cannot be reached must not turn
+     * that into a failed checkout. `alertApproversOfPendingOrder` swallows
+     * and logs its own failures for the same reason.
+     */
+    void alertApproversOfPendingOrder({
+      orderId: String(orderId),
+      orderNumber,
+      laundryTypeLabel: cart.laundry_type === 'guest' ? 'Guest Laundry' : 'Hotel Laundry',
+      businessName: businessDisplayName,
+    });
 
     return {
       id: String(orderId),

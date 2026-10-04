@@ -392,7 +392,8 @@ export async function pendingOrderCounts(): Promise<{ CUSTOMER: number; BUSINESS
 async function writePickupAssignment(
   connection: any,
   orderId: string,
-  managerId: string,
+  /** Null when the acceptance was automatic; see `acceptOrder`. */
+  managerId: string | null,
   date: string,
   time: PickupTime
 ): Promise<void> {
@@ -452,7 +453,16 @@ function requireOrderId(orderId: unknown): string {
  */
 export async function acceptOrder(
   orderId: string,
-  managerId: string,
+  /**
+   * Who accepted it, or NULL when nobody did.
+   *
+   * Null is the automatic acceptance: a booking that waited out its grace
+   * period and was taken by the sweeper rather than by a person. The column
+   * has no foreign key and is nullable precisely so the record can say "no
+   * manager" instead of naming one who was not involved -- and the status
+   * history line below says it in words.
+   */
+  managerId: string | null,
   pickupInput: { pickupDate?: unknown; pickupTime?: unknown }
 ): Promise<{
   id: string;
@@ -515,8 +525,11 @@ export async function acceptOrder(
         APPROVED_STATUS,
         managerId,
         // The trail says WHAT was decided, not merely that a decision
-        // happened — the pickup is the substance of this one.
-        `Accepted by manager · pickup ${date} ${time.label}`,
+        // happened — the pickup is the substance of this one. An automatic
+        // acceptance says so plainly rather than reading as a manager's.
+        managerId
+          ? `Accepted by manager · pickup ${date} ${time.label}`
+          : `Accepted automatically, not taken in time · pickup ${date} ${time.label}`,
       ]
     );
 

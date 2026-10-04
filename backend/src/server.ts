@@ -9,6 +9,7 @@ import { logger } from './utils/logger';
 import { rateLimiter } from './middleware/rateLimiter';
 import { errorHandler } from './middleware/errorHandler';
 import socketService from './services/socket.service';
+import { startAutoApprovalSweeper } from './services/orderAutoApproval.service';
 
 // Routes
 import authRoutes from './routes/auth.routes';
@@ -192,6 +193,15 @@ const PORT = config.PORT || 5000;
 server.listen(PORT, '0.0.0.0', () => {
   logger.info(`[Server] Server is running on http://0.0.0.0:${PORT}`);
   logger.info(`[Server] Environment: ${config.NODE_ENV}`);
+
+  /*
+   * A booking nobody accepts in time is accepted for it.
+   *
+   * Started once the server is actually up, so a sweep never runs against a
+   * process that is still wiring itself together. The timer is `unref`ed
+   * inside, so it holds nothing open at shutdown.
+   */
+  startAutoApprovalSweeper();
 });
 
 // Graceful Shutdown

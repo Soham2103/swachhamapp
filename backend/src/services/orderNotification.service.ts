@@ -68,6 +68,8 @@ export const NOTIFICATION_TYPES = {
   RIDER_ACCEPTED_DELIVERY: 'RIDER_ACCEPTED_DELIVERY',
   /** The rider is at the door. Already in use; the name is unchanged. */
   RIDER_ARRIVED: 'RIDER_ARRIVED',
+  /** A booking is waiting for a Manager or a Super Admin to accept it. */
+  ORDER_NEEDS_APPROVAL: 'ORDER_NEEDS_APPROVAL',
 } as const;
 
 /** Who a notification is for, in the words the app uses. */

@@ -460,16 +460,27 @@ export function formatClockLabel(minutes: number): string {
   return `${hour12}:${String(minute).padStart(2, '0')} ${suffix}`;
 }
 
+/** Midnight to midnight, in minutes. */
+const MINUTES_IN_A_DAY = 24 * 60;
+
 /**
- * Every time a collection may be assigned to, through the working day.
+ * Every time a collection may be assigned to, round the clock.
  *
- * Opens when the first slot opens and stops one step BEFORE the last slot
- * closes: an appointment made exactly at closing time leaves no window to
- * keep it in, so the last offer is 6:30 PM for a day that ends at 7:00 PM.
+ * A MANAGER IS NO LONGER HELD TO THE BOOKING WINDOW. These used to be
+ * derived from `PICKUP_SLOTS` and stopped one step before it closed, so the
+ * last collection a Manager could name was 6:30 PM. Hotels hand over laundry
+ * late at night and early in the morning, and a collection that genuinely
+ * happens at 11 PM could not be recorded as one.
+ *
+ * `PICKUP_SLOTS` IS UNCHANGED AND STILL MEANS WHAT IT MEANT: it is the
+ * two-hour window a business or a customer may BOOK, and nothing about that
+ * is touched here. This list is the moment a Manager ASSIGNS, which is a
+ * different decision made by someone who knows the round. The step between
+ * offers is the same thirty minutes it has always been.
  */
 export const PICKUP_TIMES: PickupTime[] = (() => {
-  const opens = timeToMinutes(PICKUP_SLOTS[0].start);
-  const closes = timeToMinutes(PICKUP_SLOTS[PICKUP_SLOTS.length - 1].end);
+  const opens = 0;
+  const closes = MINUTES_IN_A_DAY;
 
   const times: PickupTime[] = [];
   for (let minutes = opens; minutes <= closes - PICKUP_TIME_STEP_MINUTES; minutes += PICKUP_TIME_STEP_MINUTES) {
@@ -558,15 +569,29 @@ export async function resolvePickupAssignment(input: {
  * has had since the first schema, and the rider and the delivery-turnaround
  * rule both read it. An assigned time is a single moment, so the window it
  * implies is one slot long — the same two hours the booking slots use, taken
- * from the slot list rather than restated — and it never runs past closing.
+ * from the slot list rather than restated.
+ *
+ * IT IS CAPPED AT THE END OF THE DAY, NOT AT 7 PM. This used to clamp to the
+ * last booking slot's close, which was right while a Manager could only
+ * assign up to 6:30 PM and became wrong the moment they could assign later:
+ * an 11 PM collection would have been written as 23:00 to 19:00, a window
+ * that runs backwards. A collection in the last two hours of the day now
+ * ends with the day.
  */
 export function pickupWindowFor(time: PickupTime): { start: string; end: string } {
   const firstSlot = PICKUP_SLOTS[0];
   const slotLength = timeToMinutes(firstSlot.end) - timeToMinutes(firstSlot.start);
-  const closes = timeToMinutes(PICKUP_SLOTS[PICKUP_SLOTS.length - 1].end);
+  // One second short of midnight: `pickups.end_time` is a TIME, and 24:00:00
+  // on one row beside 00:00:00 on the next reads as a window into yesterday.
+  const endOfDay = MINUTES_IN_A_DAY * 60 - 1;
 
+  const endSeconds = Math.min((time.minutes + slotLength) * 60, endOfDay);
+  const pad = (value: number) => String(value).padStart(2, '0');
   return {
     start: time.value,
-    end: minutesToTime(Math.min(time.minutes + slotLength, closes)),
+    end:
+      `${pad(Math.floor(endSeconds / 3600))}:`
+      + `${pad(Math.floor((endSeconds % 3600) / 60))}:`
+      + `${pad(endSeconds % 60)}`,
   };
 }
