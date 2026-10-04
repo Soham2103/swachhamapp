@@ -4,6 +4,7 @@ import { AppError } from '../utils/appError';
 import { logger } from '../utils/logger';
 import { listDefectsForOrder, DefectRecord } from './defect.service';
 import { createJobForOrder, dispatchJob } from './dispatch.service';
+import { notifyOrderStage } from './orderStageNotice.service';
 import {
   listAdjustmentsForOrder,
   listNotificationsForOrder,
@@ -986,6 +987,21 @@ async function updateStatus(
      *                        out. `out_for_delivery` is the decision to send
      *                        it, and that is the moment a rider is wanted.
      */
+    /*
+     * AND THE CUSTOMER -- OR THE HOTEL -- IS TOLD WHERE IT HAS GOT TO.
+     *
+     * This one call covers every stage the shop floor moves an order
+     * through: checked in, part ready, ready, sent out. `notifyOrderStage`
+     * decides which of those has anything to say and says it once, so a
+     * re-derivation back into a status the order has already been in
+     * (which happens whenever pending items are recounted) does not buzz
+     * the same phone twice.
+     *
+     * After the commit, never awaited: the order has moved and a phone that
+     * cannot be reached must not undo that.
+     */
+    notifyOrderStage(String(order.id), resolvedStatus);
+
     if (target === 'accepted' || target === 'out_for_delivery') {
       const jobType = target === 'accepted' ? 'PICKUP' : 'DELIVERY';
       void (async () => {

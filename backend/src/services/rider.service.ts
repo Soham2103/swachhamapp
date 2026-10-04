@@ -2,6 +2,7 @@ import { getClient, query } from '../config/database';
 import { AppError } from '../utils/appError';
 import { logger } from '../utils/logger';
 import socketService from './socket.service';
+import { notifyOrderStage } from './orderStageNotice.service';
 import {
   notifyOrderParty,
   notifyOrderPartyOnce,
@@ -568,6 +569,15 @@ async function updateJobStatus(riderId: string, jobId: string, target: string): 
       [orderId, riderId]
     );
     socketService.emitOrderStatusUpdate(orderId, { orderId, status: 'OUT_FOR_DELIVERY' });
+    /*
+     * "On its way back to you", the moment the rider actually sets off.
+     *
+     * Keyed on the stage, so if the Sorter already announced the dispatch
+     * when it sent the order out, this says nothing rather than repeating
+     * it -- whichever of the two happens first is the one the customer
+     * hears.
+     */
+    notifyOrderStage(orderId, 'OUT_FOR_DELIVERY');
   }
 
   if (target === 'ARRIVED') {

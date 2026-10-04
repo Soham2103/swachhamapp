@@ -6,6 +6,7 @@ import { config } from '../config/env';
 import { getCart, BusinessCart } from './businessCart.service';
 import { assertComplete } from './businessCompleteness';
 import { alertApproversOfPendingOrder } from './approvalAlert.service';
+import { notifyOrderStage } from './orderStageNotice.service';
 import { generateGarmentsForOrder } from './garment.service';
 import { OrderSchedule, resolveDeliverySchedule } from './pickupSlot.service';
 import { pickupAddressOf, OrderPickupAddress } from './manualAddress.service';
@@ -539,6 +540,13 @@ async function createOrder(
      * that into a failed checkout. `alertApproversOfPendingOrder` swallows
      * and logs its own failures for the same reason.
      */
+    /*
+     * AND THE BUSINESS IS TOLD ITS ORDER IS IN. The first thing they hear,
+     * the moment the order exists -- before this there was nothing between
+     * tapping Place Order and a Manager's acceptance arriving.
+     */
+    notifyOrderStage(String(orderId), 'PENDING_APPROVAL');
+
     void alertApproversOfPendingOrder({
       orderId: String(orderId),
       orderNumber,

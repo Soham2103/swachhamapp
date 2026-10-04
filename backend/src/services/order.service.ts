@@ -2,6 +2,7 @@ import { query, getClient } from '../config/database';
 import { logger } from '../utils/logger';
 import { validateCoupon } from './cart.service';
 import socketService from './socket.service';
+import { notifyOrderStage } from './orderStageNotice.service';
 import { createNotification } from './notification.service';
 import { notifyNearbyRidersOfNewOrder } from './dispatch.service';
 import { requireCustomerPrices, priceKey } from './priceList.service';
@@ -607,18 +608,22 @@ async function createOrder(
     /*
      * The booking is ACKNOWLEDGED, not confirmed.
      *
-     * "Order Placed!" would be untrue here now -- a Manager has not accepted
-     * it yet, and telling the customer it is placed and then showing them a
+     * "Order Placed!" would be untrue here -- a Manager has not accepted it
+     * yet, and telling the customer it is placed and then showing them a
      * pending tracker is the contradiction this wording avoids. The
      * confirmation is sent by `acceptOrder`.
+     *
+     * THIS USED TO WRITE NOTHING AT ALL. It called `createNotification` with
+     * the type 'PENDING_APPROVAL', which is not one of the values
+     * `notifications.type` allows, so MySQL rejected every insert; the write
+     * is deliberately swallowed so it cannot fail a committed order, and the
+     * failure went to the log where nobody was looking. There were zero
+     * "Booking received" rows in the table. `notifyOrderStage` uses a type
+     * the column accepts, and tells a BUSINESS as readily as a customer --
+     * `createNotification` keys on `users`, so a hotel's order could never
+     * have been reported by it even had the type been right.
      */
-    await createNotification(
-      userId,
-      order.id,
-      'PENDING_APPROVAL',
-      'Booking received',
-      `We have your booking ${order.order_number}. You will hear from us once it is confirmed.`
-    );
+    notifyOrderStage(order.id, PENDING_APPROVAL_STATUS);
 
     socketService.emitOrderStatusUpdate(order.id, {
       orderId: order.id,
