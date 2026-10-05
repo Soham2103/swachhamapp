@@ -515,11 +515,37 @@ export async function getInvoiceForBusiness(
  * generated. Nothing about the ORDERS is touched -- they were never owned by
  * an invoice, only billed on one.
  *
- * THE RESERVED NUMBER GOES WITH IT. A claim holds the number allocated for
- * this business, period and type; left behind, the next invoice raised for
- * the same period would be handed the deleted invoice's number back. Deleting
- * it means the number is retired and the next one comes off the shared
- * sequence, which is the honest reading of "this invoice no longer exists".
+ * ============================================================
+ * WHAT HAPPENS TO THE NUMBER DEPENDS ON WHICH KIND OF INVOICE IT WAS
+ * ============================================================
+ *
+ * A BILLING CYCLE INVOICE KEEPS ITS NUMBER FOR THAT CYCLE. September's
+ * invoice for one hotel is one document. Deleting it to correct something
+ * and raising it again should produce September's invoice — not September's
+ * invoice under a second number, with the first missing from the sequence
+ * for ever. So the number is RESERVED against the identity it belonged to,
+ * and `resolveInvoiceNumber` hands it back when that same identity is billed
+ * again.
+ *
+ * THE IDENTITY IS BUSINESS + PERIOD + LAUNDRY TYPE, which is the claim
+ * table's own key and is exactly the three conditions reuse is allowed
+ * under. The period is not a free choice: `generateGstInvoice` snaps a cycle
+ * invoice to the business's REGISTERED cycle, so "the same billing cycle"
+ * always resolves to the same two dates and nothing else can collide with
+ * them. Laundry type is part of it because a Hotel and a Guest invoice for
+ * one cycle are two documents with two numbers.
+ *
+ * A DATE RANGE INVOICE RETIRES ITS NUMBER, exactly as before. It is an
+ * ad-hoc document for dates somebody picked; there is no cycle it belongs
+ * to, two ranges that look alike are not the same document, and handing a
+ * deleted range's number to the next range would be reuse across documents
+ * rather than within one.
+ *
+ * THE NUMBER IS STORED VERBATIM, not rebuilt from a serial. Eight of the
+ * cycle invoices on this system predate the counter and carry derived
+ * numbers like `SWC/INV/0047/20260801-20260831/HOTEL`, which no serial can
+ * reconstruct — reserving the serial alone would silently do nothing for
+ * precisely the oldest invoices. See migration 081.
  *
  * AN INVOICE WITH A PAYMENT AGAINST IT IS REFUSED, not silently detached.
  * Receipts record the invoice NUMBER as text, so deleting the invoice would
@@ -540,11 +566,23 @@ export async function deleteInvoiceForBusiness(
     period_from: string;
     period_to: string;
     laundry_type: string | null;
+    billing_cycle: string | null;
+    serial: number | null;
+    business_serial: number | null;
   }>(
     `SELECT id, invoice_number,
             DATE_FORMAT(period_from, '%Y-%m-%d') AS period_from,
             DATE_FORMAT(period_to, '%Y-%m-%d') AS period_to,
-            laundry_type
+            laundry_type,
+            -- Which KIND of invoice this is. CUSTOM is the Date Range
+            -- option; anything else is a billing cycle. The same test
+            -- findInvoiceForPeriod uses to keep the two apart. (No
+            -- backticks in here: this is a template literal.)
+            billing_cycle,
+            -- Carried onto the reservation so the serial is held too, not
+            -- only the printed number: re-issuing writes it back into
+            -- whichever column the original scheme used.
+            serial, business_serial
        FROM business_invoices
       WHERE business_id = ? AND id = ?`,
     [businessId, invoiceId]
@@ -569,11 +607,49 @@ export async function deleteInvoiceForBusiness(
     businessId,
     invoiceId,
   ]);
-  await query(
-    `DELETE FROM invoice_serial_claims
-      WHERE business_id = ? AND period_from = ? AND period_to = ? AND laundry_type = ?`,
-    [businessId, invoice.period_from, invoice.period_to, invoice.laundry_type ?? '']
-  );
+
+  const isCycleInvoice = String(invoice.billing_cycle ?? '').toUpperCase() !== 'CUSTOM';
+  const claimKey = [
+    businessId,
+    invoice.period_from,
+    invoice.period_to,
+    invoice.laundry_type ?? '',
+  ];
+
+  if (isCycleInvoice) {
+    /*
+     * HELD, NOT RETIRED. The row is written whether or not a claim already
+     * exists — eight of the cycle invoices here have no claim at all, and
+     * those are the ones whose numbers cannot be rebuilt from a serial.
+     *
+     * `reserved_number` is overwritten on a repeat deletion rather than
+     * coalesced: the number held for a cycle must be the number of the
+     * invoice most recently deleted for it, or correcting an invoice twice
+     * would hand back the first attempt's number.
+     */
+    await query(
+      `INSERT INTO invoice_serial_claims
+         (business_id, period_from, period_to, laundry_type,
+          serial, business_serial, shared_serial, reserved_number)
+       VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         reserved_number = VALUES(reserved_number),
+         business_serial = COALESCE(business_serial, VALUES(business_serial)),
+         shared_serial   = COALESCE(shared_serial, VALUES(shared_serial))`,
+      [...claimKey, invoice.business_serial, invoice.serial, invoice.invoice_number]
+    );
+  } else {
+    /*
+     * A DATE RANGE INVOICE RETIRES ITS NUMBER, as it always has. The claim
+     * goes with the document, so the next ad-hoc invoice takes a fresh
+     * number off the shared sequence.
+     */
+    await query(
+      `DELETE FROM invoice_serial_claims
+        WHERE business_id = ? AND period_from = ? AND period_to = ? AND laundry_type = ?`,
+      claimKey
+    );
+  }
 
   return {
     invoice_number: invoice.invoice_number,

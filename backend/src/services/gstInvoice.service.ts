@@ -313,14 +313,57 @@ export async function resolveInvoiceNumber(
     serial: number | null;
     business_serial: number | null;
     shared_serial: number | null;
+    reserved_number: string | null;
   }>(
-    `SELECT serial, business_serial, shared_serial FROM invoice_serial_claims
+    `SELECT serial, business_serial, shared_serial, reserved_number
+       FROM invoice_serial_claims
       WHERE business_id = ? AND period_from = ? AND period_to = ? AND laundry_type = ?
       LIMIT 1`,
     [businessId, from, to, typeKey]
   );
   if (claimed.rows.length > 0) {
     const row = claimed.rows[0];
+
+    /*
+     * A NUMBER HELD BY A DELETED CYCLE INVOICE, handed back to the invoice
+     * that replaces it.
+     *
+     * READ BEFORE THE SERIAL COLUMNS, and returned verbatim rather than
+     * rebuilt from a serial, because the number it holds may be one no
+     * serial can produce: the invoices that predate the counter carry
+     * derived numbers like `SWC/INV/0047/20260801-20260831/HOTEL`. The
+     * serial still travels alongside so the new row writes it back into
+     * whichever column the original scheme used, which is what keeps the
+     * unique keys meaning what they mean.
+     *
+     * THIS IS REACHED ONLY WHEN THE INVOICE IS GONE. `findInvoiceForPeriod`
+     * runs first, so a live invoice always answers with its own number and a
+     * reservation can never override a document that exists.
+     *
+     * The reservation is written by `deleteInvoiceForBusiness`, and only for
+     * a BILLING CYCLE invoice — a deleted Date Range invoice takes its claim
+     * with it, so this branch is never reached for one.
+     */
+    if (row.reserved_number) {
+      if (row.shared_serial !== null) {
+        return {
+          invoiceNumber: row.reserved_number,
+          serial: Number(row.shared_serial),
+          scope: 'shared',
+        };
+      }
+      if (row.business_serial !== null) {
+        return {
+          invoiceNumber: row.reserved_number,
+          serial: Number(row.business_serial),
+          scope: 'business',
+        };
+      }
+      // No serial was ever allocated for it — a pre-counter invoice. The
+      // number stands on its own, and nothing is written to either column.
+      return { invoiceNumber: row.reserved_number, serial: null, scope: 'none' };
+    }
+
     /*
      * THREE SCHEMES HAVE WRITTEN CLAIMS, AND EACH HAS ITS OWN COLUMN, so a
      * claim is rebuilt into the number it was actually made for rather than
