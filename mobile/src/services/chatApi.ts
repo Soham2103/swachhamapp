@@ -104,12 +104,16 @@ export interface ScannedLine extends ChatDraftLine {
   confidence: ScanLineConfidence;
   note: string | null;
   alternatives: Array<{ item_id: string; item_name: string }>;
+  /** Which photo this line came off, 1-based. */
+  page: number;
 }
 
 export interface ScanOrderResult {
   draft: ChatOrderDraft;
   lines: ScannedLine[];
   recognised_text: string;
+  /** How many photos were read. */
+  pages: number;
   needs_review: number;
   notices: string[];
 }
@@ -174,23 +178,26 @@ export const chatApi = {
   scanOrder: async (input: {
     laundryType: 'hotel' | 'guest';
     orderType: 'standard' | 'quick';
-    imageBase64: string;
-    mimeType: string;
+    /** One entry per sheet. A written list often runs to several. */
+    images: Array<{ imageBase64: string; mimeType: string }>;
   }): Promise<ScanOrderResult> => {
     const response = await apiClient.post<ApiResponse<ScanOrderResult>>(
       '/api/businesses/scan-order/read',
       {
         laundry_type: input.laundryType,
         order_type: input.orderType,
-        image_base64: input.imageBase64,
-        mime_type: input.mimeType,
+        images: input.images.map((image) => ({
+          image_base64: image.imageBase64,
+          mime_type: image.mimeType,
+        })),
       },
       /*
-       * OCR is slow — several seconds on a phone photo, and the first scan
-       * after a deploy also downloads the language model. The default
-       * client timeout would give up before a correct answer arrived.
+       * OCR is slow — several seconds per photo, and the first scan after
+       * a deploy also downloads the language model. The default client
+       * timeout would give up before a correct answer arrived, and a
+       * multi-sheet order multiplies the wait.
        */
-      { timeout: 120000 }
+      { timeout: 300000 }
     );
     return response.data.data;
   },

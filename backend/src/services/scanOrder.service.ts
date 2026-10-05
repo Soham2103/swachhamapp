@@ -68,6 +68,8 @@ export interface ScannedLine extends ChatDraftLine {
   /** Exactly what the reader saw, so a reviewer can check against the page. */
   source_text: string;
   confidence: LineConfidence;
+  /** Which photo this line came from, 1-based. */
+  page: number;
   /** Why it is flagged, worded for the person correcting it. */
   note: string | null;
   /** Other catalogue items that fitted, for an ambiguous line. */
@@ -79,6 +81,8 @@ export interface ScanOrderResult {
   lines: ScannedLine[];
   /** The raw text, shown under the review list so a reader can check it. */
   recognised_text: string;
+  /** How many photos were read. */
+  pages: number;
   /** How many lines need a human decision before this can be confirmed. */
   needs_review: number;
   notices: string[];
@@ -172,6 +176,127 @@ export function resolveOrderType(value: unknown): OrderType {
   throw new AppError('Please choose a Regular or an Express order.', 400);
 }
 
+
+/* ===================================================================
+ * READING ONE LINE OF A LAUNDRY LIST
+ *
+ * A written list is not a sentence, and the assistant's parser was built
+ * for sentences. These two helpers cover the shapes a LIST uses that a
+ * spoken request never does.
+ * =================================================================== */
+
+/**
+ * A leading serial number, as a numbered list has.
+ *
+ * "3. Bath Towel 5" means five bath towels on row three, and reading the
+ * leading 3 as the quantity is a WRONG ORDER rather than a missing one --
+ * the worst kind of fault here, because it looks perfectly confident. Only
+ * a short number followed by a dot or bracket is stripped, so "2 Bath
+ * Towel" keeps its two.
+ */
+const LEADING_SERIAL = /^\s*\d{1,3}\s*[.)]\s+/;
+
+/**
+ * The quantity on a list line, which the sentence parser misses.
+ *
+ * WHY THIS EXISTS. `readNumber` walks tokens and stops at the first one
+ * that is neither a digit nor a number word, so a separator defeats it:
+ * "F&B Table Cloth - 5" reads as no quantity at all, and the line arrives
+ * saying one. Lists are written with separators constantly -- a dash, a
+ * colon, "x", "nos".
+ *
+ * A TRAILING AMOUNT IS NOT A QUANTITY. A list that carries rates reads
+ * "Bath Towel 5 250" and the 250 is money. When more than one number
+ * trails the item, the first is taken and the line is marked unsure,
+ * because guessing silently between a count and a price is how a scan
+ * orders two hundred and fifty towels.
+ */
+function readListQuantity(line: string): { quantity: number | null; unsure: boolean } {
+  const body = line.replace(LEADING_SERIAL, '').trim();
+
+  // "5 Bath Towel" -- a number at the front is unambiguous.
+  const leading = body.match(/^(\d{1,4})\s+\D/);
+  if (leading) return { quantity: Number(leading[1]), unsure: false };
+
+  /*
+   * Otherwise look at what trails the words. Separators and unit words are
+   * dropped first so "- 5", ": 5", "x 5" and "5 nos" all read alike.
+   */
+  const tail = body
+    .replace(/[‒-―]/g, '-')
+    .replace(/(nos?|pcs?|pieces?|qty|quantity|x)/gi, ' ')
+    .replace(/[-:=|,]+/g, ' ')
+    .trim();
+
+  const numbers = tail.match(/\d{1,4}(?:\.\d+)?/g);
+  if (!numbers || numbers.length === 0) return { quantity: null, unsure: false };
+
+  // Only numbers that come AFTER some letters are candidates; a bare row of
+  // figures is a total line, not an item.
+  if (!/[a-z]/i.test(tail)) return { quantity: null, unsure: false };
+
+  const first = Math.round(Number(numbers[0]));
+  if (!Number.isFinite(first) || first < 1) return { quantity: null, unsure: false };
+
+  return { quantity: first, unsure: numbers.length > 1 };
+}
+
+/**
+ * How many single-character edits separate two strings, capped.
+ *
+ * Standard Levenshtein, stopped once it exceeds `limit` so a long
+ * catalogue is not walked to the end for names that cannot possibly match.
+ */
+function editDistance(a: string, b: string, limit: number): number {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const row = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      row[j] = Math.min(row[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+      if (row[j] < best) best = row[j];
+    }
+    if (best > limit) return limit + 1;
+    prev = row;
+  }
+  return prev[b.length];
+}
+
+/**
+ * The closest catalogue name to a phrase the matcher could not place.
+ *
+ * WHY A SECOND PASS. `matchItems` compares whole words, so one wrong
+ * character defeats it entirely: Tesseract reads "Towel" as "Towe1" or
+ * "Tovvel" often enough on a photographed page, and the line then comes
+ * back as nothing at all rather than as the towel it plainly is.
+ *
+ * It runs ONLY where the word matcher found nothing, so it cannot override
+ * a real match, and whatever it finds is returned FLAGGED -- a guess built
+ * on a misreading is exactly the kind of line a person must confirm.
+ *
+ * The tolerance scales with the name's length, about one edit per five
+ * characters, so short names stay strict: "Cap" and "Cup" are not the same
+ * garment and must not be allowed to become one.
+ */
+function closestByShape(phrase: string, catalogue: BusinessItem[]): BusinessItem | null {
+  const want = phrase.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (want.length < 4) return null;
+
+  let best: { item: BusinessItem; distance: number } | null = null;
+  for (const item of catalogue) {
+    const have = item.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!have) continue;
+    const limit = Math.max(1, Math.floor(Math.max(want.length, have.length) / 5));
+    const distance = editDistance(want, have, limit);
+    if (distance <= limit && (!best || distance < best.distance)) {
+      best = { item, distance };
+    }
+  }
+  return best ? best.item : null;
+}
+
 /**
  * One recognised line of the page, turned into a draft line.
  *
@@ -182,28 +307,53 @@ export function resolveOrderType(value: unknown): OrderType {
 export function readLine(
   text: string,
   catalogue: BusinessItem[],
-  names: Map<string, string>
+  names: Map<string, string>,
+  /** Which photo this line came off, so a reviewer can find it again. */
+  page: number = 1
 ): ScannedLine | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
 
   /*
    * THE SAME PARSER THE ASSISTANT USES, on one line at a time. It already
-   * knows how to find a number, an item phrase and a service in a sentence,
-   * and how to ignore the words people pad them with.
+   * knows how to find an item phrase and a service in a sentence, and how
+   * to ignore the words people pad them with. The SERIAL is stripped first:
+   * on a numbered list "3." is the row, and the parser would read it as a
+   * quantity of three.
    */
-  const parsed = parseOrderMessage(trimmed);
+  const body = trimmed.replace(LEADING_SERIAL, '').trim();
+  const parsed = parseOrderMessage(body);
   const first = parsed.items[0];
 
   // Nothing that reads as an item: a heading, a total, a page number.
   if (!first || !first.itemText.trim()) return null;
 
-  const quantityRead = first.quantity;
+  /*
+   * THE QUANTITY, READ THE WAY A LIST WRITES IT. `readListQuantity` handles
+   * the separators the sentence parser stops at; its answer wins, and the
+   * parser's own reading is the fallback for the shapes it does know.
+   */
+  const fromList = readListQuantity(trimmed);
+  const quantityRead = fromList.quantity !== null ? fromList.quantity : first.quantity;
   const quantity = quantityRead === null || quantityRead < 1 ? ASSUMED_QUANTITY : quantityRead;
 
-  const matches = matchItems(first.itemText, catalogue);
+  let matches = matchItems(first.itemText, catalogue);
 
-  /* ---- Nothing fits ---- */
+  /*
+   * NOTHING MATCHED ON WORDS — try on SHAPE before giving up.
+   *
+   * One misread character defeats word matching completely, and a
+   * photographed page produces them steadily. A near-miss is returned
+   * flagged rather than accepted, so the reviewer confirms what the reader
+   * guessed.
+   */
+  let fuzzy: BusinessItem | null = null;
+  if (matches.length === 0) {
+    fuzzy = closestByShape(first.itemText, catalogue);
+    if (fuzzy) matches = [{ item: fuzzy, score: 0 }];
+  }
+
+  /* ---- Nothing fits, on words or on shape ---- */
   if (matches.length === 0) {
     return {
       item_id: '',
@@ -213,6 +363,7 @@ export function readLine(
       service_name: null,
       service_options: [],
       source_text: trimmed,
+      page,
       confidence: 'unmatched',
       note: 'No item in your catalogue matches this. Choose one, or remove the line.',
       alternatives: [],
@@ -247,7 +398,25 @@ export function readLine(
 
   const explained = coverage(first.itemText, item.name);
 
-  if (best.score < CONFIDENT_SCORE || explained < MIN_COVERAGE) {
+  if (fuzzy) {
+    /*
+     * MATCHED ON SHAPE, NOT ON WORDS. The reader saw something close to a
+     * catalogue name and nothing exactly like one, which is what a misread
+     * character looks like. Named both ways round so the reviewer can see
+     * the guess and the evidence for it together.
+     */
+    confidence = 'ambiguous';
+    note = `The page reads "${first.itemText.trim()}", which did not match anything exactly. `
+      + `The closest item is ${item.name}. Please confirm or change it.`;
+  } else if (fromList.unsure) {
+    /*
+     * MORE THAN ONE NUMBER TRAILED THE ITEM, so one of them is probably a
+     * rate or an amount. The first was taken; a person decides.
+     */
+    confidence = 'quantity_unclear';
+    note = `More than one number was read on this line, so the quantity is set to ${quantity}. `
+      + 'Please check it.';
+  } else if (best.score < CONFIDENT_SCORE || explained < MIN_COVERAGE) {
     /*
      * A WEAK MATCH IS FLAGGED EVEN WHEN IT IS THE ONLY ONE. Checked before
      * the ambiguity test below, because "the only thing that fitted barely
@@ -279,6 +448,7 @@ export function readLine(
     service_name: serviceCode ? (names.get(serviceCode) ?? serviceCode) : null,
     service_options: options,
     source_text: trimmed,
+    page,
     confidence,
     note,
     alternatives: rivals.map((r) => ({ item_id: String(r.item.id), item_name: r.item.name })),
@@ -290,20 +460,67 @@ export function readLine(
  *
  * READS ONLY. See the note at the top: no order, no cart, nothing written.
  */
+/** One photograph of the order, as the app sends it. */
+export interface ScanImage {
+  imageBase64: string;
+  mimeType: string;
+}
+
+/**
+ * How many photographs one order may be spread over.
+ *
+ * A written laundry list runs onto a second and third sheet often enough
+ * that one photo is a limitation rather than a simplification. Six is past
+ * any real list, and small enough that a mistaken multi-select cannot
+ * occupy the reader for minutes.
+ */
+export const MAX_PAGES = 6;
+
 export async function scanOrderImage(input: {
   businessUserId: string;
   laundryType: unknown;
   orderType: unknown;
-  imageBase64: string;
-  mimeType: string;
+  /** One or more photographs, read in the order they were taken. */
+  images: ScanImage[];
 }): Promise<ScanOrderResult> {
   const laundryType = resolveLaundryType(input.laundryType);
   const orderType = resolveOrderType(input.orderType);
 
-  const image = decodeImage(input.imageBase64, input.mimeType);
-  const text = await recogniseText(image, input.mimeType);
+  const photos = Array.isArray(input.images) ? input.images : [];
+  if (photos.length === 0) {
+    throw new AppError('Please attach a photo or a scan of the order.', 400);
+  }
+  if (photos.length > MAX_PAGES) {
+    throw new AppError(`Please send at most ${MAX_PAGES} photos for one order.`, 400);
+  }
+
+  /*
+   * EVERY PAGE IS DECODED BEFORE ANY IS READ, so an unusable fifth photo is
+   * refused in a moment rather than after four slow OCR passes.
+   */
+  const decoded = photos.map((photo) => ({
+    buffer: decodeImage(photo.imageBase64, photo.mimeType),
+    mimeType: photo.mimeType,
+  }));
 
   const notices: string[] = [];
+  const texts: string[] = [];
+  for (const page of decoded) {
+    texts.push(await recogniseText(page.buffer, page.mimeType));
+  }
+
+  /*
+   * A PAGE THAT READ AS NOTHING IS NAMED, not silently skipped: on a
+   * three-sheet order the reviewer has to know WHICH sheet is missing from
+   * the list below, or they will not know to photograph it again.
+   */
+  texts.forEach((pageText, index) => {
+    if (!pageText.trim() && texts.length > 1) {
+      notices.push(`No text could be read from photo ${index + 1}.`);
+    }
+  });
+
+  const text = texts.join('\n');
   if (!text.trim()) {
     throw new AppError(
       'No text could be read from that image. Try a sharper, straighter photo in better light.',
@@ -333,10 +550,12 @@ export async function scanOrderImage(input: {
    * itself to the garment on the next.
    */
   const lines: ScannedLine[] = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const line = readLine(raw, catalogue, names);
-    if (line) lines.push(line);
-  }
+  texts.forEach((pageText, index) => {
+    for (const raw of pageText.split(/\r?\n/)) {
+      const line = readLine(raw, catalogue, names, index + 1);
+      if (line) lines.push(line);
+    }
+  });
 
   if (lines.length === 0) {
     throw new AppError(
@@ -347,7 +566,8 @@ export async function scanOrderImage(input: {
   }
 
   /*
-   * THE SAME ITEM TWICE ON ONE PAGE is one line with the quantities added:
+   * THE SAME ITEM TWICE, ON ONE PAGE OR ACROSS TWO, is one line with the
+   * quantities added:
    * a list that says "4 towels" near the top and "2 towels" near the bottom
    * is six towels, and two rows for one catalogue item would be rejected by
    * the cart anyway. Only confident, same-service matches are merged —
@@ -402,5 +622,12 @@ export async function scanOrderImage(input: {
       + `${needsReview} flagged`
   );
 
-  return { draft, lines: merged, recognised_text: text, needs_review: needsReview, notices };
+  return {
+    draft,
+    lines: merged,
+    recognised_text: text,
+    pages: decoded.length,
+    needs_review: needsReview,
+    notices,
+  };
 }

@@ -54,6 +54,14 @@ import { extractErrorMessage } from '../../services/api';
 
 type Step = 'laundry' | 'order_type' | 'capture' | 'review';
 
+/**
+ * How many sheets one scanned order may carry.
+ *
+ * Matches MAX_PAGES on the server, which is what actually refuses a
+ * seventh; this is so the buttons stop offering one first.
+ */
+const MAX_PHOTOS = 6;
+
 const LAUNDRY: Array<{ key: 'hotel' | 'guest'; label: string; hint: string; icon: any }> = [
   { key: 'hotel', label: 'Hotel Laundry', hint: 'The establishment\'s own linen', icon: 'business-outline' },
   { key: 'guest', label: 'Guest Laundry', hint: 'A guest\'s or staff member\'s clothes', icon: 'person-outline' },
@@ -93,7 +101,15 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
   const [laundryType, setLaundryType] = useState<'hotel' | 'guest' | null>(null);
   const [orderType, setOrderType] = useState<'standard' | 'quick' | null>(null);
 
-  const [imageUri, setImageUri] = useState<string | null>(null);
+  /**
+   * THE PHOTOGRAPHS, IN THE ORDER THEY WERE TAKEN.
+   *
+   * A written laundry list runs onto a second and third sheet, and a scan
+   * that could only take one of them made the feature useless for exactly
+   * the orders big enough to be worth scanning. They are read together and
+   * the same item appearing on two sheets is added up, not listed twice.
+   */
+  const [photos, setPhotos] = useState<Array<{ uri: string; base64: string; mimeType: string }>>([]);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
 
@@ -190,14 +206,21 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
         return;
       }
 
-      setImageUri(asset.uri);
-      await read(asset.base64, asset.mimeType || 'image/jpeg');
+      /*
+       * ADDED TO THE LIST, NOT READ IMMEDIATELY. Reading used to start the
+       * moment a photo was taken, which left no way to add a second sheet.
+       * The list is read when READ THE ORDER is pressed.
+       */
+      setPhotos((current) => [
+        ...current,
+        { uri: asset.uri, base64: asset.base64!, mimeType: asset.mimeType || 'image/jpeg' },
+      ]);
     } catch (e: any) {
       fail(extractErrorMessage(e, 'That image could not be opened.'));
     }
   };
 
-  const read = async (base64: string, mimeType: string) => {
+  const read = async () => {
     /*
      * Both choices are made before the camera opens, so this cannot
      * normally be false — but it returned in silence if it ever were, which
@@ -207,10 +230,21 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
       fail('Choose the laundry type and the order type first.');
       return;
     }
+    if (photos.length === 0) {
+      fail('Take or upload a photo of the order first.');
+      return;
+    }
     setReading(true);
     setError('');
     try {
-      const result = await chatApi.scanOrder({ laundryType, orderType, imageBase64: base64, mimeType });
+      const result = await chatApi.scanOrder({
+        laundryType,
+        orderType,
+        images: photos.map((photo) => ({
+          imageBase64: photo.base64,
+          mimeType: photo.mimeType,
+        })),
+      });
       /*
        * A read that matched nothing is reported here rather than leaving
        * the screen on step 3 with no explanation. The server refuses an
@@ -380,7 +414,7 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
               // Changing it invalidates anything already read: the items
               // were resolved against the other catalogue.
               setLines([]);
-              setImageUri(null);
+              setPhotos([]);
               setStep('order_type');
             }}
           />
@@ -407,36 +441,87 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
         {laundryType && orderType ? (
           <>
             <Text style={styles.stepLabel}>3 · THE WRITTEN ORDER</Text>
-            {imageUri ? (
-              <Image source={{ uri: imageUri }} style={styles.preview} resizeMode="contain" />
+
+            {/* EVERY SHEET TAKEN SO FAR, each removable on its own. A list
+                that runs to three pages is three photos, numbered, so a
+                reviewer can tell which sheet a line came off. */}
+            {photos.length > 0 ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.thumbRow}>
+                {photos.map((photo, index) => (
+                  <View key={photo.uri} style={styles.thumbWrap}>
+                    <Image source={{ uri: photo.uri }} style={styles.thumb} resizeMode="cover" />
+                    <View style={styles.thumbBadge}>
+                      <Text style={styles.thumbBadgeText}>{index + 1}</Text>
+                    </View>
+                    <TouchableOpacity
+                      style={styles.thumbRemove}
+                      onPress={() => setPhotos((c) => c.filter((_, i) => i !== index))}
+                      disabled={reading}
+                      accessibilityLabel={`Remove photo ${index + 1}`}
+                    >
+                      <Ionicons name="close" size={14} color={COLORS.Surface} />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </ScrollView>
             ) : null}
 
             {reading ? (
               <View style={styles.reading}>
                 <ActivityIndicator size="large" color={COLORS.Primary} />
-                <Text style={styles.readingText}>Reading the order…</Text>
+                <Text style={styles.readingText}>
+                  Reading {photos.length} photo{photos.length === 1 ? '' : 's'}…
+                </Text>
                 {/* Named, because reading a page takes seconds rather than
                     an instant and a spinner with no explanation is how a
                     working request comes to look like a hung one. */}
                 <Text style={styles.readingHint}>
-                  This can take up to a minute for a large photo.
+                  This can take up to a minute per photo.
                 </Text>
               </View>
             ) : (
-              <View style={styles.captureRow}>
-                <TouchableOpacity style={styles.capture} onPress={() => pick('camera')}>
-                  <Ionicons name="camera-outline" size={20} color={COLORS.Surface} />
-                  <Text style={styles.captureText}>Take Photo</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.captureGhost} onPress={() => pick('library')}>
-                  <Ionicons name="image-outline" size={20} color={COLORS.Primary} />
-                  <Text style={styles.captureGhostText}>Upload Scan</Text>
-                </TouchableOpacity>
-              </View>
+              <>
+                <View style={styles.captureRow}>
+                  <TouchableOpacity
+                    style={[styles.capture, photos.length >= MAX_PHOTOS && styles.disabled]}
+                    onPress={() => pick('camera')}
+                    disabled={photos.length >= MAX_PHOTOS}
+                  >
+                    <Ionicons name="camera-outline" size={20} color={COLORS.Surface} />
+                    <Text style={styles.captureText}>
+                      {photos.length > 0 ? 'Add Photo' : 'Take Photo'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.captureGhost, photos.length >= MAX_PHOTOS && styles.disabled]}
+                    onPress={() => pick('library')}
+                    disabled={photos.length >= MAX_PHOTOS}
+                  >
+                    <Ionicons name="image-outline" size={20} color={COLORS.Primary} />
+                    <Text style={styles.captureGhostText}>Upload Scan</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {/* READING IS NOW A DELIBERATE STEP. It used to start the
+                    instant a photo was taken, which left no moment in which
+                    to add the second sheet. */}
+                {photos.length > 0 ? (
+                  <TouchableOpacity style={styles.readButton} onPress={read}>
+                    <Ionicons name="scan-outline" size={20} color={COLORS.Surface} />
+                    <Text style={styles.readButtonText}>
+                      READ {photos.length} PHOTO{photos.length === 1 ? '' : 'S'}
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
+              </>
             )}
             <Text style={styles.hint}>
-              A straight, well-lit photo of the item list reads best. Handwriting is
-              harder to read than print — check every line before confirming.
+              {photos.length >= MAX_PHOTOS
+                ? `That is the most (${MAX_PHOTOS}) photos one order can carry.`
+                : 'A straight, well-lit photo of the item list reads best. Add a photo for '
+                  + 'each sheet. Handwriting is harder to read than print — check every line '
+                  + 'before confirming.'}
             </Text>
           </>
         ) : null}
@@ -474,7 +559,9 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
 
                   {/* WHAT THE PAGE SAID, always shown, so a reviewer checks
                       against the document rather than against the guess. */}
-                  <Text style={styles.source}>“{line.source_text}”</Text>
+                  <Text style={styles.source}>
+                    {photos.length > 1 ? `Photo ${line.page} · ` : ''}“{line.source_text}”
+                  </Text>
                   {line.note ? <Text style={styles.note}>{line.note}</Text> : null}
 
                   <View style={styles.qtyRow}>
@@ -687,12 +774,41 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
     fontWeight: '700', color: COLORS.Primary,
   },
-  preview: {
-    width: '100%', height: 220,
+  thumbRow: { gap: SPACING.sm, paddingVertical: 2 },
+  thumbWrap: {
+    width: 110, height: 140,
     borderRadius: BORDER_RADIUS.md,
-    backgroundColor: COLORS.Surface,
+    overflow: 'hidden',
     borderWidth: 1, borderColor: COLORS.Border,
+    backgroundColor: COLORS.Surface,
   },
+  thumb: { width: '100%', height: '100%' },
+  thumbBadge: {
+    position: 'absolute', left: 6, top: 6,
+    minWidth: 20, height: 20, paddingHorizontal: 5,
+    borderRadius: 10, backgroundColor: COLORS.Primary,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  thumbBadgeText: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: 11,
+    fontWeight: '800', color: COLORS.Surface,
+  },
+  thumbRemove: {
+    position: 'absolute', right: 6, top: 6,
+    width: 22, height: 22, borderRadius: 11,
+    backgroundColor: COLORS.Error,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  readButton: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 8, minHeight: 50, marginTop: SPACING.xs,
+    borderRadius: BORDER_RADIUS.md, backgroundColor: COLORS.PrimaryDark,
+  },
+  readButtonText: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '800', letterSpacing: 0.5, color: COLORS.Surface,
+  },
+  disabled: { opacity: 0.45 },
   reading: {
     alignItems: 'center', justifyContent: 'center',
     gap: SPACING.xs, paddingVertical: SPACING.lg,

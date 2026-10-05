@@ -155,6 +155,70 @@ async function main() {
     first?.quantity === 4 && (second?.quantity === null || second?.quantity === undefined),
     `${first?.quantity} then ${second?.quantity}`);
 
+  /* ---- 3b. THE SHAPES A WRITTEN LIST USES ----
+   *
+   * The assistant's parser was built for sentences. These are the shapes a
+   * LIST uses that a spoken request never does, and each one was returning
+   * a wrong or missing quantity before it was handled.
+   */
+  const qty = (line: string) => {
+    const read = readLine(line, catalogue, names);
+    return read ? read.quantity : null;
+  };
+
+  check('a quantity after a dash is read, not abandoned at the separator',
+    qty(`${sample[0]} - 7`) === 7, String(qty(`${sample[0]} - 7`)));
+  check('and after a colon', qty(`${sample[0]} : 4`) === 4, String(qty(`${sample[0]} : 4`)));
+  check('and written as "x 3"', qty(`${sample[0]} x 3`) === 3, String(qty(`${sample[0]} x 3`)));
+  check('and written as "6 nos"', qty(`${sample[0]} 6 nos`) === 6, String(qty(`${sample[0]} 6 nos`)));
+
+  /*
+   * THE ROW NUMBER IS NOT THE QUANTITY. "3. Bath Towel 5" is five towels on
+   * row three; reading the 3 gives a confident WRONG order, which is worse
+   * than a missing one.
+   */
+  check('a leading row number is not mistaken for the quantity',
+    qty(`3. ${sample[0]} 5`) === 5, String(qty(`3. ${sample[0]} 5`)));
+
+  /*
+   * A RATE TRAILING THE LINE IS NOT A QUANTITY EITHER. When two numbers
+   * follow the item the first is taken and the line is flagged, because
+   * choosing silently between a count and a price is how a scan orders two
+   * hundred and fifty towels.
+   */
+  const priced = readLine(`${sample[0]} 5 250`, catalogue, names);
+  check('a line carrying a rate as well as a count is flagged, not guessed',
+    !!priced && priced.quantity === 5 && priced.confidence !== 'matched',
+    priced ? `x${priced.quantity} [${priced.confidence}]` : 'no line');
+
+  /* ---- 3c. A MISREAD CHARACTER STILL FINDS ITS ITEM ----
+   *
+   * Word matching fails completely on one wrong letter, and a photographed
+   * page produces them steadily. The near-miss comes back FLAGGED.
+   */
+  const noisy = sample[0].replace(/o/i, '0').replace(/l/i, '1');
+  if (noisy !== sample[0]) {
+    const misread = readLine(`2 ${noisy}`, catalogue, names);
+    check('a misread name is matched on shape and flagged for confirmation',
+      !!misread && misread.item_name === sample[0] && misread.confidence !== 'matched',
+      misread ? `"${noisy}" -> ${misread.item_name} [${misread.confidence}]` : 'no line');
+  } else {
+    console.log('  SKIP  the sample name has no letters to corrupt');
+  }
+
+  /*
+   * BUT NOT TOO EAGERLY. Short names stay strict, or a scan starts turning
+   * one garment into another that merely looks like it.
+   */
+  const nonsense = readLine('2 Zqxjvk', catalogue, names);
+  check('an unrecognisable word is not forced onto the nearest name',
+    !!nonsense && nonsense.confidence === 'unmatched',
+    nonsense ? `${nonsense.item_name} [${nonsense.confidence}]` : 'no line');
+
+  /* ---- 3d. LINES CARRY THE SHEET THEY CAME FROM ---- */
+  const p2 = readLine(`2 ${sample[0]}`, catalogue, names, 2);
+  check('a line records which photo it came off', p2?.page === 2, String(p2?.page));
+
   /* ---- 4. THE CATALOGUE IS SCOPED TO THE CHOSEN LAUNDRY TYPE ---- */
   const guest = await searchItems({ scope: { businessId, laundryType: 'guest' } });
   const hotelIds = new Set(catalogue.map((i) => String(i.id)));

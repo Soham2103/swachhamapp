@@ -530,17 +530,34 @@ const scanOrderBody = express.json({ limit: '15mb' });
 router.post('/scan-order/read', scanOrderBody, async (req: Request, res: Response, next: NextFunction) => {
   const authReq = req as AuthenticatedRequest;
   try {
+    /*
+     * ONE PHOTO OR SEVERAL.
+     *
+     * `images` is the shape the app sends now; the single `image_base64`
+     * form is still accepted and read as a one-page order, so a build in
+     * somebody's hand keeps working against a deployed server.
+     */
+    const sent = Array.isArray(req.body?.images) ? req.body.images : null;
+    const images = sent
+      ? sent.map((image: any) => ({
+          imageBase64: String(image?.image_base64 ?? image?.imageBase64 ?? ''),
+          mimeType: String(image?.mime_type ?? image?.mimeType ?? ''),
+        }))
+      : [{
+          imageBase64: String(req.body?.image_base64 ?? req.body?.imageBase64 ?? ''),
+          mimeType: String(req.body?.mime_type ?? req.body?.mimeType ?? ''),
+        }];
+
     const result = await scanOrderImage({
       businessUserId: authReq.user!.id,
       laundryType: req.body?.laundry_type ?? req.body?.laundryType,
       orderType: req.body?.order_type ?? req.body?.orderType,
-      imageBase64: String(req.body?.image_base64 ?? req.body?.imageBase64 ?? ''),
-      mimeType: String(req.body?.mime_type ?? req.body?.mimeType ?? ''),
+      images,
     });
     sendSuccess(
       res,
       result,
-      `${result.lines.length} line(s) read from the scan`
+      `${result.lines.length} line(s) read from ${result.pages} photo(s)`
     );
   } catch (error) {
     next(error);
