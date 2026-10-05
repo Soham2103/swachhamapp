@@ -405,6 +405,18 @@ export interface BusinessAdmin {
   city: string | null;
   state: string | null;
   pincode: string | null;
+  /**
+   * WHERE THE ESTABLISHMENT IS — the point the rider flow routes to.
+   *
+   * Null on a business recorded before coordinates were required. The edit
+   * form opens blank in that case and will not save until one is set, which
+   * is how those records fill in.
+   *
+   * Typed as `number | string | null` because MySQL DECIMAL arrives from
+   * mysql2 as a string; the reader converts rather than assuming.
+   */
+  latitude: number | string | null;
+  longitude: number | string | null;
   gst_number: string | null;
   pan_number: string | null;
   billing_cycle: string | null;

@@ -1,5 +1,22 @@
 import { query } from '../config/database';
 import { logger } from '../utils/logger';
+import { requireCoordinates, optionalCoordinates } from '../utils/coordinates';
+
+/**
+ * A CUSTOMER ADDRESS NOW CARRIES A POINT.
+ *
+ * The rider is dispatched to coordinates — `dispatch` measures the distance
+ * from a rider to the job and the job card offers a route from them — so an
+ * address with only words in it is one a rider has to telephone about. Both
+ * the writers below go through `utils/coordinates`, the one validator the
+ * business registration paths also use, so every address in the system is
+ * held to the same bounds and refused with the same sentence.
+ *
+ * ADDING REQUIRES A POINT. UPDATING REQUIRES ONE ONLY IF IT IS SENT: a
+ * caller changing just the label must not have to resend the coordinates,
+ * and an address saved before this rule keeps the point it has. What is
+ * refused either way is HALF a pair, which names nowhere.
+ */
 
 export interface Address {
   id: string;
@@ -48,6 +65,16 @@ async function addAddress(userId: string, data: AddressInput): Promise<Address> 
   );
   const isFirst = parseInt(countResult.rows[0]?.count || '0', 10) === 0;
 
+  /*
+   * The point, before the row. `requireCoordinates` refuses a missing or
+   * out-of-range pair with the sentence the form shows, so a request that
+   * skipped the screen fails the same way the screen would have.
+   *
+   * It also fixes a latent bug in the old `data.latitude || null`: zero is a
+   * valid coordinate and that expression turned it into null.
+   */
+  const point = requireCoordinates(data.latitude, data.longitude, 'delivery');
+
   const insertResult = await query(
     `INSERT INTO customer_addresses 
      (user_id, address_label, full_address, house_flat, area, city, state, pincode, latitude, longitude, is_default)
@@ -61,8 +88,8 @@ async function addAddress(userId: string, data: AddressInput): Promise<Address> 
       data.city,
       data.state,
       data.pincode,
-      data.latitude || null,
-      data.longitude || null,
+      point.latitude,
+      point.longitude,
       isFirst
     ]
   );
@@ -94,8 +121,17 @@ async function updateAddress(
   if (data.city !== undefined) { fields.push(`city = ?`); values.push(data.city); }
   if (data.state !== undefined) { fields.push(`state = ?`); values.push(data.state); }
   if (data.pincode !== undefined) { fields.push(`pincode = ?`); values.push(data.pincode); }
-  if (data.latitude !== undefined) { fields.push(`latitude = ?`); values.push(data.latitude); }
-  if (data.longitude !== undefined) { fields.push(`longitude = ?`); values.push(data.longitude); }
+  /*
+   * BOTH HALVES OR NEITHER. `optionalCoordinates` returns null when neither
+   * was sent, which leaves the stored point alone; sending one alone is
+   * refused rather than quietly pairing a new latitude with an old
+   * longitude, which would move the address somewhere nobody chose.
+   */
+  const point = optionalCoordinates(data.latitude, data.longitude, 'delivery');
+  if (point) {
+    fields.push(`latitude = ?`); values.push(point.latitude);
+    fields.push(`longitude = ?`); values.push(point.longitude);
+  }
 
   if (fields.length === 0) {
     const existing = await query<Address>(

@@ -41,6 +41,12 @@ export default function ManagerNewBusinessScreen({ navigation }: any) {
       city: value.city,
       state: value.state,
       pincode: value.pincode,
+      // WHERE IT IS. Forwarded explicitly, like every other field here:
+      // `submitBusiness` takes a Record, so a field left out of this object
+      // is dropped silently rather than caught by the compiler. The server
+      // refuses a request without it.
+      latitude: value.latitude,
+      longitude: value.longitude,
       business_head: value.business_head,
       // The login switch is not the Manager's to set; the server defaults a
       // new contact to enabled and the Super Admin controls it from there.

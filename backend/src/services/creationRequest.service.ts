@@ -1,6 +1,7 @@
 import bcrypt from 'bcrypt';
 import { query, getClient } from '../config/database';
 import { AppError } from '../utils/appError';
+import { requireCoordinates } from '../utils/coordinates';
 import { logger } from '../utils/logger';
 import { config } from '../config/env';
 import { validatePassword } from '../utils/password';
@@ -167,6 +168,16 @@ export interface BusinessRequestPayload {
   legal_name: string;
   /** Maps to businesses.address. */
   legal_address: string;
+  /**
+   * WHERE THE ESTABLISHMENT IS, as a point on the earth.
+   *
+   * Required for every business, B2B and B2C alike. The rider flow and the
+   * order routing are built on coordinates: `dispatch` measures from a rider
+   * to a job and the job card offers a route, so an address that is only
+   * words cannot be dispatched to, only phoned about.
+   */
+  latitude: number;
+  longitude: number;
   /** The trading name, when it differs from the legal one. */
   establishment_name: string | null;
   /** Where it actually operates, when that differs from the legal address. */
@@ -192,7 +203,7 @@ export interface StaffRequestPayload {
  * submission; the PROVIDER call happens at approval, where it decides whether
  * the business is created.
  */
-function validateBusinessPayload(input: any): BusinessRequestPayload {
+export function validateBusinessPayload(input: any): BusinessRequestPayload {
   /*
    * REGISTRATION TYPE FIRST, because it decides what else is required.
    *
@@ -271,6 +282,10 @@ function validateBusinessPayload(input: any): BusinessRequestPayload {
     pan_number: gstin ? panFromGstin(gstin) : null,
     legal_name: requireText(input?.legal_name ?? input?.name, 'Legal name'),
     legal_address: requireText(input?.legal_address ?? input?.address, 'Legal address', 1000),
+    // The point, through the one validator every address entry point uses,
+    // so a request that skipped the form is refused by the same rule and
+    // with the same sentence the form shows.
+    ...requireCoordinates(input?.latitude, input?.longitude, 'establishment'),
     // Optional. When the form's "same as legal" box is ticked the client
     // sends the legal value; when it is blank the business simply trades
     // under its legal name and address, and these stay null.
@@ -716,9 +731,12 @@ async function approveBusiness(
       `INSERT INTO businesses
          (name, legal_name, establishment_name, business_type, registration_type, status,
           address, establishment_address, city, state, pincode,
+          -- The point a rider is routed to, stored with the address it
+          -- belongs to, in the columns dispatch already reads.
+          latitude, longitude,
           gst_number, gst_verified, gst_status, pan_number, billing_cycle,
           created_by_admin_id, reviewed_by)
-       VALUES (?, ?, ?, 'HOTEL', ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, 'HOTEL', ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         // Legal Name -> businesses.name, the canonical field. `legal_name` is
         // set to the same value because the column already existed.
@@ -739,6 +757,9 @@ async function approveBusiness(
         validated.city,
         validated.state,
         validated.pincode,
+        // The point, as validated. Written for B2B and B2C alike.
+        validated.latitude,
+        validated.longitude,
         // Null for a B2C registration, by construction rather than by
         // omission: `gstForRegistrationType` discarded anything sent.
         validated.gstin,

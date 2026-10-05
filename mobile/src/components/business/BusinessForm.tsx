@@ -6,6 +6,8 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS } from '../../constants/theme';
 import { sa } from '../../screens/superadmin/styles';
+import LocationPickerField, { LocationValue } from '../location/LocationPickerField';
+import { coordinateError } from '../../utils/coordinates';
 
 /**
  * THE Business form. One component, two operations.
@@ -121,6 +123,15 @@ export interface BusinessFormValue {
   city: string;
   state: string;
   pincode: string;
+  /**
+   * WHERE THE ESTABLISHMENT IS, as typed or as picked on the map.
+   *
+   * Strings, not numbers, because they are what is in the two fields: a
+   * half-typed "-" or "18." has to survive a keystroke, and parsing on every
+   * change would erase it. The server receives numbers — see `submit`.
+   */
+  latitude: string;
+  longitude: string;
   business_head: HeadContactValue;
   alternative_contacts: AlternativeContactValue[];
 }
@@ -192,6 +203,19 @@ export default function BusinessForm({
   const [establishmentAddress, setEstablishmentAddress] = useState(
     initial?.establishment_address || ''
   );
+  /*
+   * THE POINT A RIDER IS SENT TO.
+   *
+   * Required for B2B and B2C alike: the whole dispatch and routing flow is
+   * built on coordinates, so a business recorded without them cannot be
+   * collected from without a phone call. An EXISTING business that predates
+   * this rule opens with empty fields and must be given a location before it
+   * can be saved again, which is how the gap gets filled in.
+   */
+  const [location, setLocation] = useState<LocationValue>({
+    latitude: initial?.latitude ?? '',
+    longitude: initial?.longitude ?? '',
+  });
 
   /*
    * The "same as legal" mirrors.
@@ -263,6 +287,10 @@ export default function BusinessForm({
     setLegalAddress(initial.legal_address || '');
     setEstablishmentName(initial.establishment_name || '');
     setEstablishmentAddress(initial.establishment_address || '');
+    setLocation({
+      latitude: initial.latitude ?? '',
+      longitude: initial.longitude ?? '',
+    });
     setBillingCycle(initial.billing_cycle || 'MONTHLY');
     setCity(initial.city || '');
     setState(initial.state || '');
@@ -387,6 +415,16 @@ export default function BusinessForm({
       setError('Please verify the new GST number before saving.');
       return;
     }
+    /*
+     * THE LOCATION, FOR BOTH REGISTRATION TYPES. Checked with the same
+     * function and reported with the same sentence the server uses, so the
+     * answer is immediate and identical either way.
+     */
+    const locationProblem = coordinateError(location.latitude, location.longitude, 'business');
+    if (locationProblem) {
+      setError(locationProblem);
+      return;
+    }
 
     setBusy(true);
     setError('');
@@ -408,6 +446,10 @@ export default function BusinessForm({
         city: city.trim(),
         state: state.trim(),
         pincode: pincode.trim(),
+        // Trimmed, not parsed: the caller sends them on and the server
+        // parses once, through the validator that owns the bounds.
+        latitude: location.latitude.trim(),
+        longitude: location.longitude.trim(),
         business_head: {
           name: head.name.trim(),
           designation: head.designation.trim(),
@@ -639,6 +681,19 @@ export default function BusinessForm({
             onChangeText={setEstablishmentAddress}
             editable={!sameAddress}
             multiline
+          />
+
+          {/* ---- WHERE IT IS ----
+              Under the establishment address, because that is the address
+              these coordinates describe: the place a rider actually goes.
+              Required for B2B and B2C alike — the dispatch and routing flow
+              has nothing but the point to work from. */}
+          <Text style={sa.label}>ESTABLISHMENT LOCATION</Text>
+          <LocationPickerField
+            value={location}
+            onChange={setLocation}
+            subject="business"
+            hideLabel
           />
 
           <View style={{ flexDirection: 'row', gap: SPACING.sm }}>

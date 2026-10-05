@@ -12,6 +12,7 @@ import { logger } from '../utils/logger';
 import { smsService } from './sms.service';
 import { sendOtpTemplate, toWhatsAppNumber } from './whatsapp.service';
 import { AppError } from '../utils/appError';
+import { requireCoordinates } from '../utils/coordinates';
 
 const SALT_ROUNDS = 10;
 const OTP_EXPIRY_MINUTES = 5;
@@ -916,6 +917,16 @@ export async function businessRegister(data: {
   otherTypeSpecify?: string;
   establishmentName: string;
   establishmentAddress: string;
+  /**
+   * WHERE THE ESTABLISHMENT IS, as a point.
+   *
+   * Required for every signup, B2B and B2C alike: the rider flow routes on
+   * coordinates and an address that is only words cannot be dispatched to.
+   * Validated by `requireCoordinates` below, which is the same check the
+   * Manager's New Business form and the admin API run.
+   */
+  latitude?: unknown;
+  longitude?: unknown;
   gstNumber?: string;
   panNumber?: string;
   website?: string;
@@ -952,6 +963,15 @@ export async function businessRegister(data: {
     }
   }
 
+  /*
+   * THE LOCATION, BEFORE ANYTHING IS WRITTEN.
+   *
+   * Checked here rather than at the route so every caller of this function
+   * is held to it, and checked BEFORE the password is hashed so a signup
+   * missing its coordinates is refused without the work.
+   */
+  const location = requireCoordinates(data.latitude, data.longitude, 'business');
+
   const passwordHash = await bcrypt.hash(data.password, SALT_ROUNDS);
 
   // Insert business. Only the ESTABLISHMENT'S OWN fields: every contact
@@ -960,16 +980,20 @@ export async function businessRegister(data: {
   const businessInsert = await query(
     `INSERT INTO businesses (
       name, business_type, registration_type, other_type_specify, address,
+      -- The point a rider is sent to. Stored with the address it belongs to,
+      -- in the columns dispatch and the order routing already read.
+      latitude, longitude,
       gst_number, pan_number, website, status
      -- Signups now wait for a super admin decision instead of going
      -- live on submit; the approval queue is what makes them ACTIVE.
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
     [
       data.establishmentName, data.customerType,
       // A self-registration that supplied a GSTIN is a B2B one; without one
       // it is B2C. The same rule the Manager's form applies, not a second.
       data.gstNumber ? 'B2B' : 'B2C',
       data.otherTypeSpecify || null, data.establishmentAddress,
+      location.latitude, location.longitude,
       data.gstNumber || null, data.panNumber || null, data.website || null
     ]
   );

@@ -72,6 +72,22 @@ export default function SuperAdminEditBusinessScreen({ navigation, route }: any)
       city: business.city || '',
       state: business.state || '',
       pincode: business.pincode || '',
+      /*
+       * The stored point, as strings for the two fields.
+       *
+       * Tested against null and undefined rather than falsiness, because 0
+       * is a valid coordinate. A business recorded before coordinates were
+       * required opens with these blank and cannot be saved until a
+       * location is set — which is how the existing records fill in.
+       */
+      latitude:
+        business.latitude === null || business.latitude === undefined
+          ? ''
+          : String(business.latitude),
+      longitude:
+        business.longitude === null || business.longitude === undefined
+          ? ''
+          : String(business.longitude),
       business_head: {
         name: head?.name || business.contact_person_name || '',
         designation: head?.designation || business.designation || '',
@@ -109,6 +125,10 @@ export default function SuperAdminEditBusinessScreen({ navigation, route }: any)
       city: value.city,
       state: value.state,
       pincode: value.pincode,
+      // See the note on the Manager's form: forwarded by hand because the
+      // payload type cannot catch a missing one.
+      latitude: value.latitude,
+      longitude: value.longitude,
       business_head: value.business_head,
       // The whole list, including each contact's login switch. The server
       // enforces the 1..3 rule again before writing any of it.

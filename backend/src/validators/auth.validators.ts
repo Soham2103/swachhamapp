@@ -227,6 +227,24 @@ const businessRegisterValidation = [
   body('establishmentAddress')
     .trim().notEmpty().withMessage('Establishment Address is required')
     .isLength({ min: 5 }).withMessage('Establishment Address must be at least 5 characters'),
+  /*
+   * WHERE THE ESTABLISHMENT IS. Required, because the rider flow routes on
+   * coordinates and an address that is only words cannot be dispatched to.
+   *
+   * The bounds are stated here AND enforced again in `businessRegister` by
+   * `requireCoordinates`, which is the one definition the Manager's form and
+   * the admin API also use. This layer exists so the error arrives in the
+   * same shape as every other field error on this form, not so the rule
+   * lives in two places.
+   */
+  body('latitude')
+    .notEmpty().withMessage('Please select your business location on the map. Location coordinates are required.')
+    .bail()
+    .isFloat({ min: -90, max: 90 }).withMessage('Latitude must be a number between -90 and 90'),
+  body('longitude')
+    .notEmpty().withMessage('Please select your business location on the map. Location coordinates are required.')
+    .bail()
+    .isFloat({ min: -180, max: 180 }).withMessage('Longitude must be a number between -180 and 180'),
   body('gstNumber')
     .optional({ checkFalsy: true })
     .matches(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i)

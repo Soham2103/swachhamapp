@@ -1,6 +1,7 @@
 import bcrypt from 'bcrypt';
 import { query, getClient } from '../config/database';
 import { AppError } from '../utils/appError';
+import { optionalCoordinates } from '../utils/coordinates';
 import { logger } from '../utils/logger';
 import { validatePassword } from '../utils/password';
 import { sendCredentialsEmail } from './email.service';
@@ -357,6 +358,14 @@ export interface BusinessAdminRow {
   city: string | null;
   state: string | null;
   pincode: string | null;
+  /**
+   * WHERE THE ESTABLISHMENT IS — the point the rider flow routes to.
+   *
+   * Null on a business recorded before coordinates were required. The edit
+   * form opens blank for those and will not save until one is set.
+   */
+  latitude: number | string | null;
+  longitude: number | string | null;
   gst_number: string | null;
   pan_number: string | null;
   billing_cycle: string | null;
@@ -394,7 +403,11 @@ export async function listBusinesses(filters: { search?: unknown; status?: unkno
 
   const result = await query<any>(
     `SELECT b.id, b.name, b.legal_name, b.establishment_name, b.address, b.establishment_address,
-            b.city, b.state, b.pincode, b.gst_number, b.pan_number, b.billing_cycle, b.status,
+            b.city, b.state, b.pincode,
+            -- The point, so the edit form can show what is stored rather
+            -- than opening blank over a business that already has one.
+            b.latitude, b.longitude,
+            b.gst_number, b.pan_number, b.billing_cycle, b.status,
             b.business_type, b.registration_type,
             ${HEAD_CONTACT_COLUMNS},
             b.created_at,
@@ -541,6 +554,18 @@ export async function updateBusiness(id: string, input: any) {
   // own state is the authoritative one.
   if (input.state !== undefined && !stateFromGst) set('state', text(input.state) || null);
   if (input.pincode !== undefined) set('pincode', text(input.pincode) || null);
+  /*
+   * THE POINT. Both halves or neither, through the one validator every
+   * address entry point uses: sending one alone would pair a new latitude
+   * with a stored longitude and move the business somewhere nobody chose.
+   * A caller that sends neither leaves the stored pair alone, so an edit
+   * that only changes the billing cycle is unaffected.
+   */
+  const point = optionalCoordinates(input.latitude, input.longitude, 'establishment');
+  if (point) {
+    set('latitude', point.latitude);
+    set('longitude', point.longitude);
+  }
   if (input.billing_cycle !== undefined) {
     set('billing_cycle', parseBillingCycle(input.billing_cycle));
   }

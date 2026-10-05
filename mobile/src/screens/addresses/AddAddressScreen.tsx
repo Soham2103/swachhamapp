@@ -5,6 +5,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { COLORS, TYPOGRAPHY, SPACING, BORDER_RADIUS } from '../../constants/theme';
 import addressApi from '../../services/addressApi';
 import { detectCurrentAddress } from '../../services/currentLocation';
+import LocationPickerField, { LocationValue } from '../../components/location/LocationPickerField';
+import { coordinateError, readCoordinates, formatCoordinate } from '../../utils/coordinates';
 
 export default function AddAddressScreen({ navigation }: any) {
   const [form, setForm] = useState({
@@ -12,13 +14,19 @@ export default function AddAddressScreen({ navigation }: any) {
   });
   const [loading, setLoading] = useState(false);
   /**
-   * The detected fix, held beside the text.
+   * The point this address is at — now REQUIRED, not a bonus.
    *
-   * The delivery charge is measured from these, so they are saved WITH the
-   * address rather than re-derived later. Null until the button is used —
-   * a typed address has no coordinates, which is what it has always been.
+   * The delivery charge is measured from it and the rider is routed to it,
+   * so an address without one is an address nobody can be sent to. It used
+   * to be filled only by "Use My Current Location" and quietly left null
+   * otherwise; the picker below makes it something a customer sets
+   * deliberately, by map or by hand, and `handleSave` refuses without it.
+   *
+   * Held as strings for the same reason the field does: a half-typed value
+   * has to survive a keystroke.
    */
-  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [location, setLocation] = useState<LocationValue>({ latitude: '', longitude: '' });
+  const [locationError, setLocationError] = useState('');
   const [locating, setLocating] = useState(false);
   const [locationNote, setLocationNote] = useState('');
 
@@ -47,7 +55,11 @@ export default function AddAddressScreen({ navigation }: any) {
       state: current.state || found.state,
       pincode: current.pincode || found.pincode,
     }));
-    setCoords({ latitude: found.latitude, longitude: found.longitude });
+    setLocation({
+      latitude: formatCoordinate(found.latitude),
+      longitude: formatCoordinate(found.longitude),
+    });
+    setLocationError('');
     setLocationNote(
       found.full_address || found.city
         ? 'Location detected. Check the address below and edit anything that is wrong.'
@@ -56,13 +68,37 @@ export default function AddAddressScreen({ navigation }: any) {
     setLocating(false);
   };
 
+  const [saveError, setSaveError] = useState('');
+
   const handleSave = async () => {
+    /*
+     * THE LOCATION IS CHECKED BEFORE ANYTHING IS SENT, with the same
+     * function and the same sentence the server uses — so the answer is
+     * immediate and the two cannot word it differently.
+     */
+    const problem = coordinateError(location.latitude, location.longitude, 'delivery');
+    if (problem) {
+      setLocationError(problem);
+      return;
+    }
+    const point = readCoordinates(location.latitude, location.longitude)!;
+
     try {
       setLoading(true);
-      await addressApi.addAddress({ ...form, ...(coords ?? {}), is_default: false });
+      setSaveError('');
+      setLocationError('');
+      await addressApi.addAddress({ ...form, ...point, is_default: false });
       navigation.goBack();
-    } catch (error) {
-      console.error(error);
+    } catch (error: any) {
+      /*
+       * SHOWN, not only logged. This used to `console.error` and return
+       * silently, so a refused save looked like a save that did nothing —
+       * and with coordinates now required, a refusal is something the
+       * customer can actually act on.
+       */
+      setSaveError(
+        error?.response?.data?.message || error?.message || 'Could not save that address.'
+      );
     } finally {
       setLoading(false);
     }
@@ -105,7 +141,20 @@ export default function AddAddressScreen({ navigation }: any) {
         <TextInput style={styles.input} placeholder="City" value={form.city} onChangeText={(text) => setForm({ ...form, city: text })} />
         <TextInput style={styles.input} placeholder="State" value={form.state} onChangeText={(text) => setForm({ ...form, state: text })} />
         <TextInput style={styles.input} placeholder="Pincode" keyboardType="numeric" value={form.pincode} onChangeText={(text) => setForm({ ...form, pincode: text })} />
-        
+
+        {/* ---- WHERE IT IS ----
+            Under the written address, because that is what these describe.
+            Required: the rider is routed to the point, not to the words. */}
+        <LocationPickerField
+          value={location}
+          onChange={(next) => { setLocation(next); setLocationError(''); }}
+          subject="delivery"
+          label="Delivery Location"
+          error={locationError || undefined}
+        />
+
+        {!!saveError && <Text style={styles.saveError}>{saveError}</Text>}
+
         <TouchableOpacity style={[styles.button, loading && styles.disabled]} onPress={handleSave} disabled={loading}>
           {loading ? <ActivityIndicator color={COLORS.Surface} /> : <Text style={styles.buttonText}>Save Address</Text>}
         </TouchableOpacity>
@@ -133,6 +182,10 @@ const styles = StyleSheet.create({
   locateNote: {
     fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
     color: COLORS.TextSecondary, marginTop: -SPACING.xs,
+  },
+  saveError: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+    color: COLORS.Error,
   },
   button: { backgroundColor: COLORS.Primary, padding: SPACING.md, borderRadius: BORDER_RADIUS.md, alignItems: 'center', marginTop: SPACING.lg },
   disabled: { opacity: 0.7 },
