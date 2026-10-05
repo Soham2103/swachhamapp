@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, ActivityIndicator,
+  View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, SPACING } from '../../constants/theme';
+import { COLORS, SPACING, BORDER_RADIUS } from '../../constants/theme';
 import { sa } from './styles';
-import DateStrip from '../../components/business/DateStrip';
-import { todayIST, addDays, formatLongDateIST } from '../../utils/istDates';
+import SorterCalendar from '../../components/sorter/SorterCalendar';
+import { todayIST, formatLongDateIST } from '../../utils/istDates';
 import superAdminApi, { DailyReport, DailySegment } from '../../services/superAdminApi';
 import { extractErrorMessage } from '../../services/api';
 import ReportPdfActions from './ReportPdfActions';
@@ -35,16 +35,6 @@ import ReportPdfActions from './ReportPdfActions';
  * is one PDF action sheet in the admin side and this is it.
  */
 
-/**
- * How far back the strip offers.
- *
- * A fortnight, which is the same window the Manager's pickup strip uses and
- * long enough for "the report I forgot to take last week". It runs BACKWARDS
- * from today: a daily report is about a day that has happened, and offering
- * tomorrow would only ever produce an empty document.
- */
-const DAYS_BACK = 14;
-
 const SEGMENTS: Array<{ key: DailySegment; label: string; hint: string }> = [
   { key: 'B2B', label: 'B2B', hint: 'Registered establishments, with a GSTIN on file' },
   { key: 'B2C', label: 'B2C', hint: 'Everyone else, including orders from individuals' },
@@ -56,17 +46,16 @@ const money = (n: number) =>
 export default function SuperAdminDailyReportScreen({ navigation }: any) {
   /*
    * Today, in IST, is the default — the report an Admin opens this screen for
-   * most days. It is a real selection, not a placeholder: the strip shows it
-   * highlighted, so nobody generates a document for a day they did not look at.
+   * most days. It is a real selection, not a placeholder: the field names the
+   * day in full, so nobody generates a document for a date they did not read.
    */
   const [date, setDate] = useState<string>(todayIST());
   const [segment, setSegment] = useState<DailySegment>('B2B');
   const [report, setReport] = useState<DailyReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-
-  /** Newest first, so today is where the thumb already is. */
-  const dates = Array.from({ length: DAYS_BACK }, (_, i) => addDays(todayIST(), -i));
+  /** Whether the calendar sheet is open. */
+  const [picking, setPicking] = useState(false);
 
   const load = useCallback(async (forDate: string, forSegment: DailySegment) => {
     setLoading(true);
@@ -98,17 +87,26 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
       </View>
 
       <ScrollView contentContainerStyle={sa.scroll}>
-        {/* ---- THE DAY ---- */}
+        {/* ---- THE DAY ----
+            THE FIELD-AND-CALENDAR DIRECT ENTRY USES, not a scrolling strip.
+            A strip can only offer the days it was built with — a fortnight —
+            so a report for last quarter was simply unreachable, and the two
+            admin screens that ask for a past date asked for it two different
+            ways. This is the same control, the same component and the same
+            `maxDate` guard: a daily report is about a day that has happened,
+            and a future one could only ever produce an empty document. */}
         <Text style={sa.label}>DATE</Text>
-        <DateStrip
-          dates={dates}
-          selected={date}
-          onSelect={setDate}
-          label="Report date"
-        />
-        <Text style={[sa.cardMeta, { marginTop: SPACING.xs }]}>
-          {formatLongDateIST(date)}
-        </Text>
+        <TouchableOpacity
+          style={styles.select}
+          onPress={() => setPicking(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`Report date: ${formatLongDateIST(date)}`}
+          accessibilityHint="Opens a calendar to choose the day to report on."
+        >
+          <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.selectText}>{formatLongDateIST(date)}</Text>
+          <Ionicons name="chevron-down" size={18} color={COLORS.TextSecondary} />
+        </TouchableOpacity>
 
         {/* ---- THE TYPE ----
             Two options rather than a toggle with a default meaning, because
@@ -207,6 +205,41 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
           </>
         ) : null}
       </ScrollView>
+
+      {/* The calendar the rest of the admin side already uses. `maxDate`
+          keeps the report in the past, for the reason the field above gives. */}
+      <SorterCalendar
+        visible={picking}
+        value={date}
+        maxDate={todayIST()}
+        title="Report date"
+        onSelect={(key) => {
+          setDate(key);
+          setPicking(false);
+        }}
+        onClose={() => setPicking(false)}
+      />
     </SafeAreaView>
   );
 }
+
+/* The Direct Entry order-date field, to the point: same height, same border,
+   same icon-then-value reading order, so the two screens ask for a past date
+   with one control rather than two that merely do the same job. */
+const styles = StyleSheet.create({
+  select: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 46,
+    paddingHorizontal: SPACING.sm,
+    borderWidth: 1,
+    borderColor: COLORS.Border,
+    borderRadius: BORDER_RADIUS.sm,
+    backgroundColor: COLORS.Surface,
+  },
+  selectText: {
+    flex: 1,
+    color: COLORS.TextPrimary,
+  },
+});
