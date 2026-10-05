@@ -4,6 +4,9 @@
       "eas": {
         "projectId": "bc0e45e3-2216-4dbb-91fe-9b9691375158"
       }
+    },
+    "android": {
+      "package": "com.swachhamapp.swachhamapp2"
     }
   }
 }
