@@ -144,9 +144,25 @@ export async function recogniseText(image: Buffer, mimeType: string): Promise<st
  * than a deploy. A wrong name comes back as a 404 and the error below
  * names the model, so the cause is readable.
  */
-function geminiModel(): string {
-  return String(process.env.GEMINI_MODEL ?? '').trim() || 'gemini-2.5-flash';
+export function geminiModel(): string {
+  return String(process.env.GEMINI_MODEL ?? '').trim() || DEFAULT_GEMINI_MODEL;
 }
+
+/**
+ * The default, chosen by asking the API rather than by reading a blog.
+ *
+ * `gemini-2.5-flash` was the obvious name and is WRONG: it is still listed
+ * by ListModels but answers 404 to generateContent with "no longer
+ * available to new users" — a model can be in the catalogue and closed to
+ * new keys at the same time, so the listing is not proof that it works.
+ *
+ * This one was tried against the real key with a real page and answered in
+ * about a second. The fuller `gemini-3.5-flash` reads the same page
+ * equally well but took far longer under load; it is the one to switch to
+ * if handwriting accuracy ever looks worse than it should, which is what
+ * GEMINI_MODEL is for.
+ */
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 /**
  * WHAT IT IS ASKED TO DO, AND WHAT IT IS NOT.
@@ -216,6 +232,17 @@ async function geminiText(image: Buffer, mimeType: string): Promise<string> {
         throw new AppError(
           `The text reader's model (${model}) was not found. `
             + 'Set GEMINI_MODEL to a model your key can use.',
+          503
+        );
+      }
+      if (response.status === 503) {
+        /*
+         * The model is busy, not broken, and the difference matters: a
+         * person told "that image could not be read" will reach for a
+         * better photo, which fixes nothing.
+         */
+        throw new AppError(
+          'The text reader is busy just now. Please try again in a moment.',
           503
         );
       }

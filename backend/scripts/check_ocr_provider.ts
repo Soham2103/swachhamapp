@@ -15,7 +15,9 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { configuredProvider, decodeImage, recogniseText } from '../src/services/ocr.service';
+import {
+  configuredProvider, decodeImage, recogniseText, geminiModel,
+} from '../src/services/ocr.service';
 
 function mimeFor(file: string): string {
   const ext = path.extname(file).toLowerCase();
@@ -40,7 +42,10 @@ async function main() {
   console.log('\n──────────────────────────────────────────────');
   console.log(`  provider : ${provider}`);
   if (provider === 'gemini') {
-    console.log(`  model    : ${process.env.GEMINI_MODEL || 'gemini-2.5-flash (default)'}`);
+    // Asked for, not restated: a diagnostic that prints a different model
+    // from the one the request uses is worse than printing none.
+    const model = geminiModel();
+    console.log(`  model    : ${model}${process.env.GEMINI_MODEL ? '' : '  (default)'}`);
     console.log(`  key set  : ${process.env.GEMINI_API_KEY ? 'yes' : 'NO — set GEMINI_API_KEY'}`);
   }
   if (provider === 'google') {
