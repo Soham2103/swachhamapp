@@ -248,6 +248,7 @@ import SuperAdminDirectEntryScreen from '../screens/superadmin/SuperAdminDirectE
 import SuperAdminTicketInsightScreen from '../screens/superadmin/SuperAdminTicketInsightScreen';
 import SuperAdminGstReportScreen from '../screens/superadmin/SuperAdminGstReportScreen';
 import SuperAdminRegisteredUsersScreen from '../screens/superadmin/SuperAdminRegisteredUsersScreen';
+import SuperAdminDailyReportScreen from '../screens/superadmin/SuperAdminDailyReportScreen';
 import SuperAdminEditBusinessScreen from '../screens/superadmin/SuperAdminEditBusinessScreen';
 /* SuperAdminCreateBusinessScreen and SuperAdminCreateRiderScreen are gone.
    A Super Admin no longer creates a business or a rider: a Manager raises a
@@ -772,6 +773,13 @@ function SuperAdminStack() {
       <Stack.Screen
         name="SuperAdminRegisteredUsers"
         component={SuperAdminRegisteredUsersScreen}
+      />
+      {/* Daily Report: one day's orders as a PDF, B2B or B2C. Registered
+          here with the other report screens, so the stack is what keeps it
+          to the Super Admin. */}
+      <Stack.Screen
+        name="SuperAdminDailyReport"
+        component={SuperAdminDailyReportScreen}
       />
       {/* Order Requests: the MANAGER'S OWN SCREEN, registered here too.
           The same component, so the request details and the acceptance

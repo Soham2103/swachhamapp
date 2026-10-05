@@ -1,0 +1,211 @@
+import PDFDocument from 'pdfkit';
+import { config } from '../config/env';
+import { THEME, LOGO_SIZE, logoPath, drawPageWatermark, inr, dmy } from './pdfTheme';
+import { DailyReport, DailyReportRow } from './dailyReport.service';
+
+/**
+ * THE DAILY REPORT AS A DOCUMENT.
+ *
+ * IT TAKES A BUILT REPORT, never a query. `dailyReport.service` decides what
+ * the rows are, exactly once, and this renders them — so what the screen
+ * counts and what the PDF prints cannot be two different days' work.
+ *
+ * FIVE COLUMNS, IN THE ORDER THEY WERE ASKED FOR:
+ *
+ *   Date | Establishment Name | Basic Amount | CGST | SGST
+ *
+ * A4 PORTRAIT, unlike the Registered User sheet's landscape: five columns, of
+ * which three are short money figures, fit a portrait page comfortably, and a
+ * daily report is the one in this section most likely to be printed and put
+ * on a desk. Everything else — the mark, the heading block, the zebra table,
+ * the measured truncation, the repeated head on a continued page — is the
+ * same as its neighbours, so a reader opening two of these documents does not
+ * have to learn a second layout.
+ */
+
+const MARGIN = 32;
+const PAGE = { size: 'A4' as const, layout: 'portrait' as const };
+
+interface Column {
+  head: string;
+  /** Points, before scaling. The proportion is what matters. */
+  width: number;
+  /** Money sits right, so the figures line up on their last digit. */
+  align: 'left' | 'right';
+  value: (row: DailyReportRow) => string;
+}
+
+const COLUMNS: Column[] = [
+  { head: 'Date', width: 74, align: 'left', value: (r) => dmy(r.date) },
+  // The widest share by far: an establishment name is the only free text here
+  // and the only column a reader scans down.
+  { head: 'Establishment Name', width: 200, align: 'left', value: (r) => r.establishment_name },
+  { head: 'Basic Amount', width: 86, align: 'right', value: (r) => inr(r.basic_amount) },
+  { head: 'CGST', width: 72, align: 'right', value: (r) => inr(r.cgst) },
+  { head: 'SGST', width: 72, align: 'right', value: (r) => inr(r.sgst) },
+];
+
+export function buildDailyReportPdf(report: DailyReport): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    /*
+     * `autoFirstPage: false` then an explicit addPage, so the watermark
+     * listener is attached BEFORE the first page exists — `pageAdded` does not
+     * fire for a page created during construction, which is how a first page
+     * comes out unmarked.
+     */
+    const pdf = new PDFDocument({ ...PAGE, margin: MARGIN, autoFirstPage: false });
+    const chunks: Buffer[] = [];
+    pdf.on('data', (c: Buffer) => chunks.push(c));
+    pdf.on('end', () => resolve(Buffer.concat(chunks)));
+    pdf.on('error', reject);
+    pdf.on('pageAdded', () => drawPageWatermark(pdf));
+    pdf.addPage();
+
+    // Declared widths are proportions; scaled so the table ends inside the
+    // right margin whatever the page size turns out to be.
+    const available = pdf.page.width - MARGIN * 2;
+    const declared = COLUMNS.reduce((sum, c) => sum + c.width, 0);
+    const scale = available / declared;
+    const cols = COLUMNS.map((c) => ({ ...c, width: Math.floor(c.width * scale) }));
+
+    const left = MARGIN;
+    const tableWidth = cols.reduce((sum, c) => sum + c.width, 0);
+
+    /*
+     * TRUNCATED HERE RATHER THAN BY PDFKit, for the reason the Registered
+     * User exporter gives: `lineBreak: false` with `ellipsis` still lets a
+     * long name wrap, and the second line is drawn over the row beneath, so
+     * every row after it reads against the wrong establishment.
+     */
+    const fit = (text: string, width: number): string => {
+      const usable = width - 8;
+      if (pdf.widthOfString(text) <= usable) return text;
+      let cut = text;
+      while (cut.length > 1 && pdf.widthOfString(`${cut}...`) > usable) {
+        cut = cut.slice(0, -1);
+      }
+      return `${cut}...`;
+    };
+
+    /* ---- Header: the mark, the company, which day and which segment ---- */
+    const logo = logoPath();
+    if (logo) {
+      try {
+        pdf.image(logo, left, MARGIN, { fit: [LOGO_SIZE, LOGO_SIZE] });
+      } catch {
+        // A missing or unreadable mark must not cost the report.
+      }
+    }
+
+    const textLeft = left + (logo ? LOGO_SIZE + 14 : 0);
+    pdf.fillColor(THEME.PRIMARY).font('Helvetica-Bold').fontSize(16)
+      .text(config.COMPANY_LEGAL_NAME, textLeft, MARGIN + 4);
+    pdf.fillColor(THEME.TEXT).font('Helvetica-Bold').fontSize(12)
+      .text(`Daily Report — ${report.segment}`, textLeft, pdf.y + 2);
+    pdf.fillColor(THEME.MUTED).font('Helvetica').fontSize(8)
+      .text(
+        `${dmy(report.date)}   |   ${report.totals.order_count} order`
+          + `${report.totals.order_count === 1 ? '' : 's'}   |   GST ${report.gst_rate}%`
+          + `   |   Place of supply ${report.supplier_state}`,
+        textLeft,
+        pdf.y + 3
+      );
+
+    let y = Math.max(pdf.y + 12, MARGIN + LOGO_SIZE + 10);
+
+    /* ---- The table ---- */
+    const ROW_H = 17;
+    const HEAD_H = 21;
+
+    const cell = (text: string, x: number, top: number, col: typeof cols[number]) => {
+      pdf.text(fit(text, col.width), x + 4, top, {
+        width: col.width - 8,
+        align: col.align,
+        lineBreak: false,
+      });
+    };
+
+    const drawHead = () => {
+      pdf.rect(left, y, tableWidth, HEAD_H).fill(THEME.PRIMARY);
+      let x = left;
+      pdf.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8);
+      for (const col of cols) {
+        cell(col.head, x, y + 7, col);
+        x += col.width;
+      }
+      y += HEAD_H;
+    };
+
+    drawHead();
+
+    // Room kept for the totals strip, so it can never be orphaned onto a page
+    // of its own with no table above it.
+    const bottomLimit = pdf.page.height - MARGIN - ROW_H * 2;
+
+    report.rows.forEach((row, index) => {
+      if (y > bottomLimit) {
+        pdf.addPage();
+        y = MARGIN;
+        drawHead();
+      }
+      if (index % 2 === 1) {
+        pdf.rect(left, y, tableWidth, ROW_H).fill(THEME.ZEBRA);
+      }
+      let x = left;
+      pdf.fillColor(THEME.TEXT).font('Helvetica').fontSize(8);
+      for (const col of cols) {
+        cell(col.value(row), x, y + 5, col);
+        x += col.width;
+      }
+      pdf.moveTo(left, y + ROW_H).lineTo(left + tableWidth, y + ROW_H)
+        .strokeColor(THEME.RULE).lineWidth(0.4).stroke();
+      y += ROW_H;
+    });
+
+    if (report.rows.length === 0) {
+      pdf.fillColor(THEME.MUTED).font('Helvetica').fontSize(9)
+        .text(
+          `No ${report.segment} orders were placed on ${dmy(report.date)}.`,
+          left,
+          y + 6
+        );
+      pdf.end();
+      return;
+    }
+
+    /* ---- Totals, under the column they total ---- */
+    pdf.rect(left, y, tableWidth, ROW_H + 3).fill(THEME.PRIMARY);
+    let x = left;
+    pdf.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8);
+    const totalsText = [
+      '',
+      `Total — ${report.totals.order_count} order${report.totals.order_count === 1 ? '' : 's'}`,
+      inr(report.totals.basic_amount),
+      inr(report.totals.cgst),
+      inr(report.totals.sgst),
+    ];
+    cols.forEach((col, index) => {
+      cell(totalsText[index], x, y + 6, col);
+      x += col.width;
+    });
+    y += ROW_H + 3;
+
+    /*
+     * IGST IS STATED ONLY WHEN THERE IS SOME. The requested layout has no
+     * column for it because Swachham supplies within one state, but an
+     * inter-state order would otherwise have its tax vanish from a document
+     * that appears to account for all of it.
+     */
+    if (report.totals.igst > 0) {
+      pdf.fillColor(THEME.MUTED).font('Helvetica').fontSize(8)
+        .text(
+          `Includes ${inr(report.totals.igst)} IGST on inter-state orders, `
+            + 'which carry no CGST or SGST.',
+          left,
+          y + 6
+        );
+    }
+
+    pdf.end();
+  });
+}

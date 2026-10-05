@@ -17,6 +17,10 @@ import {
 import {
   buildRegisteredUserPdf, buildRegisteredUserXlsx,
 } from '../services/registeredUserReportExport.service';
+import {
+  buildDailyReport, dailyReportFileName, resolveReportDate, resolveSegment,
+} from '../services/dailyReport.service';
+import { buildDailyReportPdf } from '../services/dailyReportPdf.service';
 
 const router: Router = express.Router();
 
@@ -423,6 +427,59 @@ router.get('/reports/registered-users.xlsx', async (req: Request, res: Response,
     );
     res.setHeader('Content-Length', String(book.length));
     res.end(book);
+  } catch (error) { next(error); }
+});
+
+/* ===================================================================
+ * DAILY REPORT — one day's orders, B2B or B2C
+ *
+ *   /reports/daily?date=&segment=       the rows and the totals, for screen
+ *   /reports/daily.pdf?date=&segment=   the same report, rendered
+ *
+ * BOTH BUILT BY ONE SERVICE, so the figures an Admin reads before pressing
+ * Generate are the figures in the document they then share.
+ *
+ * The date and the segment are validated in `dailyReport.service` rather than
+ * here, so a malformed request is refused by the same rule whichever entry
+ * point it arrives at.
+ * =================================================================== */
+
+/** The rows and the totals, for the screen. */
+router.get('/reports/daily', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildDailyReport(
+      resolveSegment(req.query.segment),
+      resolveReportDate(req.query.date)
+    );
+    sendSuccess(
+      res,
+      report,
+      `${report.totals.order_count} ${report.segment} order(s) on ${report.date}.`
+    );
+  } catch (error) { next(error); }
+});
+
+/**
+ * The same report as a document.
+ *
+ * `inline` rather than `attachment`, for the reason the registered user PDF
+ * gives: the app offers Open, Print, Share and Save from one downloaded file,
+ * and a viewer handed an attachment tends to jump straight to a save dialog.
+ */
+router.get('/reports/daily.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildDailyReport(
+      resolveSegment(req.query.segment),
+      resolveReportDate(req.query.date)
+    );
+    const pdf = await buildDailyReportPdf(report);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${dailyReportFileName(report, 'pdf')}"`
+    );
+    res.setHeader('Content-Length', String(pdf.length));
+    res.end(pdf);
   } catch (error) { next(error); }
 });
 

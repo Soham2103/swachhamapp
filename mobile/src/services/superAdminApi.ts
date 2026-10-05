@@ -1201,6 +1201,50 @@ export interface RegisteredUserReport {
   generated_on: string;
 }
 
+/**
+ * DAILY REPORT — one day of orders, for one customer type.
+ *
+ * B2B is a registered customer (a GSTIN on file); B2C is everyone else,
+ * including orders placed by individuals rather than establishments. The
+ * server decides which is which, by the same test the GST Report uses.
+ */
+export type DailySegment = 'B2B' | 'B2C';
+
+export interface DailyReportQuery {
+  /** YYYY-MM-DD. */
+  date: string;
+  segment: DailySegment;
+}
+
+export interface DailyReportRow {
+  /** YYYY-MM-DD. */
+  date: string;
+  establishment_name: string;
+  basic_amount: number;
+  cgst: number;
+  sgst: number;
+  /** Non-zero only on an inter-state order; the layout has no column for it. */
+  igst: number;
+  /** Not a printed column — it is what ties a figure back to its order. */
+  order_number: string;
+}
+
+export interface DailyReport {
+  segment: DailySegment;
+  date: string;
+  rows: DailyReportRow[];
+  totals: {
+    order_count: number;
+    basic_amount: number;
+    cgst: number;
+    sgst: number;
+    igst: number;
+  };
+  /** Percent, e.g. 18 — stated so the tax column can be checked. */
+  gst_rate: number;
+  supplier_state: string;
+}
+
 /** Only the keys the chosen period actually uses, so no stray month on a FY. */
 function gstReportParams(q: GstReportQuery): Record<string, string> {
   const out: Record<string, string> = {
@@ -2215,6 +2259,29 @@ const superAdminApi = {
 
   registeredUserXlsxUrl: (): string =>
     `${API_BASE_URL}/api/super-admin/reports/registered-users.xlsx`,
+
+  /**
+   * DAILY REPORT — one day's orders, B2B or B2C.
+   *
+   * Two representations of one report, built by one service: the figures the
+   * screen shows before Generate is pressed are the figures in the PDF.
+   *
+   * The URL form exists because the file is fetched with
+   * `FileSystem.downloadAsync`, which makes its own request — see
+   * `invoicePdfUrl` for why the token is attached separately.
+   */
+  getDailyReport: async (params: DailyReportQuery): Promise<DailyReport> => {
+    const res = await apiClient.get<ApiResponse<DailyReport>>(
+      '/api/super-admin/reports/daily',
+      { params: { date: params.date, segment: params.segment } }
+    );
+    return res.data.data;
+  },
+
+  dailyReportPdfUrl: (params: DailyReportQuery): string =>
+    `${API_BASE_URL}/api/super-admin/reports/daily.pdf`
+      + `?date=${encodeURIComponent(params.date)}`
+      + `&segment=${encodeURIComponent(params.segment)}`,
 
   /**
    * The Business Profile PDF for ONE business.

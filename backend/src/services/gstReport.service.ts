@@ -246,7 +246,7 @@ const money = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
  * This is now character-for-character what `gstInvoice.service` applies, so
  * the report and the document it reports on cannot disagree about the split.
  */
-function stateKey(value: string | null | undefined): string {
+export function stateKey(value: string | null | undefined): string {
   return String(value ?? '')
     .toLowerCase()
     .replace(/[^a-z]/g, '');

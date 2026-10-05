@@ -57,6 +57,18 @@ export default function SuperAdminReportsScreen({ navigation }: any) {
           onPress={() => navigation.navigate('SuperAdminGstReport')}
         />
 
+        {/* DAILY REPORT: one DAY's orders, where GST REPORT above covers a
+            period's ISSUED INVOICES. The two will not agree on any given day
+            and are not meant to — an order is taken in long before it is
+            billed — which is why this is its own card rather than another
+            period option inside that one. */}
+        <ReportCard
+          icon="today-outline"
+          title="DAILY REPORT"
+          subtitle="One day's orders as a PDF — B2B or B2C, with CGST and SGST"
+          onPress={() => navigation.navigate('SuperAdminDailyReport')}
+        />
+
         {/* REGISTERED USER: who is on the system rather than what they were
             billed. A register, so it carries no period — which is why it
             sits beside the others rather than inside any of them. */}
