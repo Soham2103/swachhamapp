@@ -1,4 +1,4 @@
-import { Router, Request, Response, NextFunction } from 'express';
+import express, { Router, Request, Response, NextFunction } from 'express';
 import { logger } from '../utils/logger';
 import {
   getSlotsForDate,
@@ -517,7 +517,17 @@ router.post('/chat-order/confirm', async (req: Request, res: Response, next: Nex
  * The image travels as base64 JSON, the way the Sorter's defect photo
  * already does, so no upload dependency is introduced for one screen.
  * =================================================================== */
-router.post('/scan-order/read', async (req: Request, res: Response, next: NextFunction) => {
+/**
+ * The body limit is raised ON THIS ROUTE ALONE, the way the defect photo
+ * does it. `MAX_IMAGE_BYTES` caps the decoded image at 10 MB; base64 adds
+ * about a third, so 15mb is that ceiling expressed in what actually
+ * arrives. The app-wide 100kb default stands everywhere else, and
+ * `server.ts` skips this path so that default does not reject the body
+ * before this parser is reached.
+ */
+const scanOrderBody = express.json({ limit: '15mb' });
+
+router.post('/scan-order/read', scanOrderBody, async (req: Request, res: Response, next: NextFunction) => {
   const authReq = req as AuthenticatedRequest;
   try {
     const result = await scanOrderImage({

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, TextInput, ActivityIndicator,
   Image, Alert, StyleSheet,
@@ -79,6 +79,16 @@ const CONFIDENCE_META: Record<ScanLineConfidence, { label: string; colour: strin
 };
 
 export default function BusinessScanOrderScreen({ navigation }: any) {
+  /*
+   * THE SCROLLER, so a failure can be brought into view.
+   *
+   * The error banner sits at the top of the page. By the time a photo is
+   * taken the user is scrolled down to step 3, so a banner appearing above
+   * them was invisible — which made a REPORTED failure indistinguishable
+   * from nothing happening at all. `fail` below sets the message and
+   * scrolls to it, and every failure path goes through it.
+   */
+  const scroller = useRef<ScrollView>(null);
   const [step, setStep] = useState<Step>('laundry');
   const [laundryType, setLaundryType] = useState<'hotel' | 'guest' | null>(null);
   const [orderType, setOrderType] = useState<'standard' | 'quick' | null>(null);
@@ -86,6 +96,13 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
+
+  /** Says what went wrong AND makes sure it is on screen. */
+  const fail = (message: string) => {
+    setError(message);
+    // After the render that shows the banner, not before it exists.
+    requestAnimationFrame(() => scroller.current?.scrollTo({ y: 0, animated: true }));
+  };
 
   const [lines, setLines] = useState<ScannedLine[]>([]);
   const [recognised, setRecognised] = useState('');
@@ -118,7 +135,7 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
       if (from === 'camera') {
         const permission = await ImagePicker.requestCameraPermissionsAsync();
         if (permission.status !== 'granted') {
-          setError(
+          fail(
             permission.canAskAgain
               ? 'Camera permission is needed to photograph the order.'
               : 'Camera permission is blocked. Allow it in Settings, or upload a scan instead.'
@@ -146,26 +163,73 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
         ? await ImagePicker.launchCameraAsync(options)
         : await ImagePicker.launchImageLibraryAsync(options);
 
-      if (result.canceled || !result.assets?.[0]?.base64) return;
-      const asset = result.assets[0];
+      // Backing out of the picker is an answer, not a fault. It is the ONLY
+      // case that may pass in silence.
+      if (result.canceled) return;
+
+      const asset = result.assets?.[0];
+      /*
+       * EVERY OTHER EMPTY-HANDED OUTCOME SAYS SO.
+       *
+       * This used to `return` whenever the asset carried no base64, beside
+       * the cancel test and just as quietly — so a picker that handed back
+       * an image the app could not read looked exactly like a tap that did
+       * nothing. "I took a photo and nothing happened" is what that bug
+       * looks like from the outside, and nothing on screen or in the logs
+       * said otherwise.
+       */
+      if (!asset) {
+        fail('No image came back from the picker. Please try again.');
+        return;
+      }
+      if (!asset.base64) {
+        fail(
+          'That image could not be read from the device. '
+            + 'Try taking the photo again, or pick a different file.'
+        );
+        return;
+      }
+
       setImageUri(asset.uri);
-      await read(asset.base64!, asset.mimeType || 'image/jpeg');
+      await read(asset.base64, asset.mimeType || 'image/jpeg');
     } catch (e: any) {
-      setError(extractErrorMessage(e, 'That image could not be opened.'));
+      fail(extractErrorMessage(e, 'That image could not be opened.'));
     }
   };
 
   const read = async (base64: string, mimeType: string) => {
-    if (!laundryType || !orderType) return;
+    /*
+     * Both choices are made before the camera opens, so this cannot
+     * normally be false — but it returned in silence if it ever were, which
+     * is the same invisible dead end as above.
+     */
+    if (!laundryType || !orderType) {
+      fail('Choose the laundry type and the order type first.');
+      return;
+    }
     setReading(true);
     setError('');
     try {
       const result = await chatApi.scanOrder({ laundryType, orderType, imageBase64: base64, mimeType });
+      /*
+       * A read that matched nothing is reported here rather than leaving
+       * the screen on step 3 with no explanation. The server refuses an
+       * empty page with a 422, so this covers the case where it answers
+       * successfully with nothing in it.
+       */
+      if (!result.lines || result.lines.length === 0) {
+        setRecognised(result.recognised_text || '');
+        fail(
+          'Nothing on that page matched your catalogue. '
+            + 'Check the photo shows the item list, or enter the order by hand.'
+        );
+        return;
+      }
       setLines(result.lines);
       setRecognised(result.recognised_text);
       setStep('review');
     } catch (e: any) {
-      setError(extractErrorMessage(e, 'That order could not be read.'));
+      fail(extractErrorMessage(e, 'That order could not be read.'));
     } finally {
       setReading(false);
     }
@@ -221,17 +285,17 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
 
   const place = async () => {
     if (placing) return;
-    if (lines.length === 0) { setError('There is nothing to order.'); return; }
+    if (lines.length === 0) { fail('There is nothing to order.'); return; }
     if (unresolved > 0) {
-      setError(`${unresolved} line${unresolved === 1 ? '' : 's'} still need your attention.`);
+      fail(`${unresolved} line${unresolved === 1 ? '' : 's'} still need your attention.`);
       return;
     }
     if (laundryType === 'guest' && !guestFor) {
-      setError('Say whether this guest order is for a room or for staff.');
+      fail('Say whether this guest order is for a room or for staff.');
       return;
     }
     if (laundryType === 'guest' && guestFor === 'ROOM' && !guestRoom.trim()) {
-      setError('Enter the room number.');
+      fail('Enter the room number.');
       return;
     }
 
@@ -262,7 +326,7 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
         [{ text: 'OK', onPress: () => navigation.navigate('BusinessOrdersScreen') }]
       );
     } catch (e: any) {
-      setError(extractErrorMessage(e, 'That order could not be placed.'));
+      fail(extractErrorMessage(e, 'That order could not be placed.'));
     } finally {
       setPlacing(false);
     }
@@ -294,7 +358,7 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
     <SafeAreaView style={styles.container} edges={['top']}>
       <BusinessHeader title="Scan Order" onBack={() => navigation.goBack()} />
 
-      <ScrollView contentContainerStyle={styles.scroll}>
+      <ScrollView ref={scroller} contentContainerStyle={styles.scroll}>
         {!!error && (
           <View style={styles.errorBox}>
             <Ionicons name="alert-circle-outline" size={16} color={COLORS.Error} />
@@ -349,8 +413,14 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
 
             {reading ? (
               <View style={styles.reading}>
-                <ActivityIndicator color={COLORS.Primary} />
+                <ActivityIndicator size="large" color={COLORS.Primary} />
                 <Text style={styles.readingText}>Reading the order…</Text>
+                {/* Named, because reading a page takes seconds rather than
+                    an instant and a spinner with no explanation is how a
+                    working request comes to look like a hung one. */}
+                <Text style={styles.readingHint}>
+                  This can take up to a minute for a large photo.
+                </Text>
               </View>
             ) : (
               <View style={styles.captureRow}>
@@ -624,11 +694,15 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: COLORS.Border,
   },
   reading: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    gap: SPACING.sm, paddingVertical: SPACING.lg,
+    alignItems: 'center', justifyContent: 'center',
+    gap: SPACING.xs, paddingVertical: SPACING.lg,
   },
   readingText: {
-    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.base,
+    fontWeight: '700', color: COLORS.TextPrimary,
+  },
+  readingHint: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.xs,
     color: COLORS.TextSecondary,
   },
   hint: {

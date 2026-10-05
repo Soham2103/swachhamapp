@@ -128,13 +128,27 @@ const WALKING_ORDER_PATH =
  */
 const PRICE_UPLOAD_PATH =
   /^\/api\/super-admin\/prices\/businesses\/[^/]+\/price-upload(\/preview)?$/;
+/**
+ * SCAN ORDER — a photographed laundry list, as base64.
+ *
+ * The fourth of these, and it was missed when the route was added: a phone
+ * photo is one to four megabytes of base64, so this parser rejected every
+ * scan with 413 before the route existed as far as the request was
+ * concerned. Nothing reached the OCR and nothing reached the screen.
+ *
+ * Skipped HERE and parsed in businessOrdering.routes.ts, for the same
+ * reason as the three above: this parser runs first, and layering a larger
+ * one behind it changes nothing.
+ */
+const SCAN_ORDER_PATH = /^\/api\/businesses\/scan-order\/read$/;
 
 app.use((req, res, next) => {
   if (
     req.method === 'POST' &&
     (DEFECT_PHOTO_PATH.test(req.path) ||
       WALKING_ORDER_PATH.test(req.path) ||
-      PRICE_UPLOAD_PATH.test(req.path))
+      PRICE_UPLOAD_PATH.test(req.path) ||
+      SCAN_ORDER_PATH.test(req.path))
   ) {
     return next();
   }
