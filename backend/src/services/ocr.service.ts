@@ -29,9 +29,20 @@ import { logger } from '../utils/logger';
  * establishment scanning handwritten lists should expect to correct some of
  * them.
  *
- * A VISION API WOULD READ HANDWRITING PROPERLY. `OCR_PROVIDER=google` is
- * wired for that: it needs a billing-enabled key, which is why it is not the
- * default. Nothing else about the flow changes.
+ * SOMETHING THAT READS HANDWRITING IS A CONFIGURATION AWAY. Two are wired,
+ * and neither changes anything else about the flow:
+ *
+ *   OCR_PROVIDER=gemini   GEMINI_API_KEY from aistudio.google.com. Free,
+ *                         no card, and a vision model reads handwriting
+ *                         far better than a character recogniser does.
+ *                         Rate-limited per day on the free tier.
+ *   OCR_PROVIDER=google   GOOGLE_VISION_API_KEY. The dense-document model,
+ *                         1,000 images a month free, billing account
+ *                         required even for the free tier.
+ *
+ * Whichever answers, it returns TEXT and nothing more. The catalogue
+ * matching stays in `scanOrder.service` and the review screen still decides
+ * what is ordered.
  *
  * ============================================================
  * WHY IT IS LOADED LAZILY
@@ -45,12 +56,12 @@ import { logger } from '../utils/logger';
  * taking the server down at boot.
  */
 
-export type OcrProvider = 'tesseract' | 'google' | 'none';
+export type OcrProvider = 'tesseract' | 'google' | 'gemini' | 'none';
 
 /** Which engine answers. Read once, here. */
 export function configuredProvider(): OcrProvider {
   const raw = String(process.env.OCR_PROVIDER ?? '').trim().toLowerCase();
-  if (raw === 'google' || raw === 'none' || raw === 'tesseract') return raw;
+  if (raw === 'google' || raw === 'gemini' || raw === 'none' || raw === 'tesseract') return raw;
   return 'tesseract';
 }
 
@@ -116,7 +127,129 @@ export async function recogniseText(image: Buffer, mimeType: string): Promise<st
     );
   }
   if (provider === 'google') return googleVisionText(image, mimeType);
+  if (provider === 'gemini') return geminiText(image, mimeType);
   return tesseractText(image);
+}
+
+/* ===================================================================
+ * GEMINI — reads handwriting, and needs no card
+ * =================================================================== */
+
+/**
+ * The model that reads the page.
+ *
+ * Overridable because Google renames and retires these faster than this
+ * file will be edited: a model that is free today may not exist under that
+ * name next year, and the fix should be an environment variable rather
+ * than a deploy. A wrong name comes back as a 404 and the error below
+ * names the model, so the cause is readable.
+ */
+function geminiModel(): string {
+  return String(process.env.GEMINI_MODEL ?? '').trim() || 'gemini-2.5-flash';
+}
+
+/**
+ * WHAT IT IS ASKED TO DO, AND WHAT IT IS NOT.
+ *
+ * TRANSCRIBE ONLY. It is given no catalogue, no prices and no knowledge of
+ * the business, and it is asked for the text on the page and nothing else.
+ * Matching those words to catalogue items stays where it already is, in
+ * `scanOrder.service`, against the business's own priced list — so a
+ * scanned order and a typed one still resolve through one matcher, and the
+ * review screen still decides what is ordered.
+ *
+ * Letting the model name catalogue items instead would be a second,
+ * unverifiable matcher that could invent an item that does not exist, and
+ * the only thing standing between that and a placed order would be the
+ * reviewer's attention.
+ *
+ * ONE LINE PER ROW, because the reader downstream splits on newlines and
+ * treats each line as one item: a quantity that wraps onto its neighbour's
+ * row becomes the wrong order.
+ */
+const GEMINI_PROMPT = [
+  'Transcribe the text in this image exactly as written.',
+  'It is a laundry order list.',
+  'Put each row of the list on its own line, in the order they appear.',
+  'Keep each row as: the item name, then its quantity.',
+  'Preserve the numbers exactly as written. Do not calculate or total anything.',
+  'Do not add commentary, headings, markdown, or any item that is not on the page.',
+  'If a row is illegible, write it as best you can read it.',
+  'Output only the transcribed lines.',
+].join(' ');
+
+async function geminiText(image: Buffer, mimeType: string): Promise<string> {
+  const key = String(process.env.GEMINI_API_KEY ?? '').trim();
+  if (!key) {
+    throw new AppError(
+      'The text reader is configured for Gemini but no key is set on this server.',
+      503
+    );
+  }
+
+  const model = geminiModel();
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}`
+        + `:generateContent?key=${encodeURIComponent(key)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{
+            parts: [
+              { text: GEMINI_PROMPT },
+              { inline_data: { mime_type: mimeType, data: image.toString('base64') } },
+            ],
+          }],
+          // Temperature 0: this is a transcription, and there is nothing to
+          // be creative about. A page read twice should read the same.
+          generationConfig: { temperature: 0 },
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      logger.error(`[OCR] Gemini answered ${response.status} for model ${model}: ${detail.slice(0, 300)}`);
+      if (response.status === 404) {
+        throw new AppError(
+          `The text reader's model (${model}) was not found. `
+            + 'Set GEMINI_MODEL to a model your key can use.',
+          503
+        );
+      }
+      if (response.status === 429) {
+        throw new AppError(
+          'The text reader has hit its free daily limit. Please try again later, '
+            + 'or enter the order by hand.',
+          429
+        );
+      }
+      throw new AppError('That image could not be read just now. Please try again.', 502);
+    }
+
+    const body: any = await response.json();
+    const parts: any[] = body?.candidates?.[0]?.content?.parts ?? [];
+    const raw = parts.map((part) => String(part?.text ?? '')).join('\n');
+
+    /*
+     * A FENCE IS STRIPPED RATHER THAN TRUSTED. The prompt forbids markdown,
+     * but a model that wraps its answer in ``` anyway would otherwise have
+     * the fence read as an order line.
+     */
+    const text = raw
+      .replace(/^\s*```[a-z]*\s*/i, '')
+      .replace(/\s*```\s*$/i, '')
+      .trim();
+
+    logger.info(`[OCR] gemini (${model}) read ${text.length} character(s)`);
+    return text;
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    logger.error('[OCR] Gemini request failed', error as Error);
+    throw new AppError('That image could not be read just now. Please try again.', 502);
+  }
 }
 
 /* ===================================================================
