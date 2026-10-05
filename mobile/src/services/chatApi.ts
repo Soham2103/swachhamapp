@@ -80,6 +80,40 @@ export const EMPTY_ORDER_DRAFT: ChatOrderDraft = {
   lines: [],
 };
 
+/* ===================================================================
+ * SCAN ORDER — a photographed laundry list, read into a draft
+ *
+ * It lives in this file because it produces the SAME `ChatOrderDraft` the
+ * assistant produces and is confirmed by the SAME `confirmOrder` below. A
+ * scanned order and a typed one are one order flow with two ways in; a
+ * second client module would invite a second confirm, which is exactly what
+ * must not exist.
+ * =================================================================== */
+
+/** How sure the server is about one scanned line. */
+export type ScanLineConfidence =
+  | 'matched'
+  | 'quantity_unclear'
+  | 'service_unclear'
+  | 'ambiguous'
+  | 'unmatched';
+
+export interface ScannedLine extends ChatDraftLine {
+  /** Exactly what the reader saw, so it can be checked against the page. */
+  source_text: string;
+  confidence: ScanLineConfidence;
+  note: string | null;
+  alternatives: Array<{ item_id: string; item_name: string }>;
+}
+
+export interface ScanOrderResult {
+  draft: ChatOrderDraft;
+  lines: ScannedLine[];
+  recognised_text: string;
+  needs_review: number;
+  notices: string[];
+}
+
 export const chatApi = {
   getWelcome: async (): Promise<ApiResponse<ChatWelcome>> => {
     const response = await apiClient.get<ApiResponse<ChatWelcome>>('/api/chat/welcome');
@@ -123,6 +157,40 @@ export const chatApi = {
     const response = await apiClient.post<ApiResponse<PlacedOrder>>(
       '/api/businesses/chat-order/confirm',
       { draft }
+    );
+    return response.data.data;
+  },
+
+  /**
+   * Reads a photographed order into a draft.
+   *
+   * WRITES NOTHING. No order, no cart — it answers with lines to review.
+   * The order is placed by `confirmOrder` above, after the business has
+   * corrected whatever the reader got wrong, and by nothing else.
+   *
+   * The image goes up as base64 JSON, the way the Sorter's defect photo
+   * already does, so no upload dependency is added for one screen.
+   */
+  scanOrder: async (input: {
+    laundryType: 'hotel' | 'guest';
+    orderType: 'standard' | 'quick';
+    imageBase64: string;
+    mimeType: string;
+  }): Promise<ScanOrderResult> => {
+    const response = await apiClient.post<ApiResponse<ScanOrderResult>>(
+      '/api/businesses/scan-order/read',
+      {
+        laundry_type: input.laundryType,
+        order_type: input.orderType,
+        image_base64: input.imageBase64,
+        mime_type: input.mimeType,
+      },
+      /*
+       * OCR is slow — several seconds on a phone photo, and the first scan
+       * after a deploy also downloads the language model. The default
+       * client timeout would give up before a correct answer arrived.
+       */
+      { timeout: 120000 }
     );
     return response.data.data;
   },

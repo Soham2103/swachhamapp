@@ -39,6 +39,7 @@ import {
   confirmChatOrder,
   ChatOrderDraft,
 } from '../services/chatOrder.service';
+import { scanOrderImage } from '../services/scanOrder.service';
 import {
   listPendingTicketsForBusiness,
   listDoorTicketsForBusiness,
@@ -498,6 +499,39 @@ router.post('/chat-order/confirm', async (req: Request, res: Response, next: Nex
     }
     const order = await pending;
     sendSuccess(res, order, 'Order placed successfully', 201);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ===================================================================
+ * SCAN ORDER — a photographed laundry list, read into a draft
+ *
+ * ONE NEW ENDPOINT, AND ONLY ONE. This reads an image and answers with a
+ * draft; it writes nothing at all. Confirming a scanned order goes through
+ * `/chat-order/confirm` above, unchanged — the same draft shape, the same
+ * re-resolution against the business's own catalogue, the same cart and the
+ * same `createOrder`. A scanned order and a typed one become the same row
+ * by the same code, which is the whole point of not adding a second one.
+ *
+ * The image travels as base64 JSON, the way the Sorter's defect photo
+ * already does, so no upload dependency is introduced for one screen.
+ * =================================================================== */
+router.post('/scan-order/read', async (req: Request, res: Response, next: NextFunction) => {
+  const authReq = req as AuthenticatedRequest;
+  try {
+    const result = await scanOrderImage({
+      businessUserId: authReq.user!.id,
+      laundryType: req.body?.laundry_type ?? req.body?.laundryType,
+      orderType: req.body?.order_type ?? req.body?.orderType,
+      imageBase64: String(req.body?.image_base64 ?? req.body?.imageBase64 ?? ''),
+      mimeType: String(req.body?.mime_type ?? req.body?.mimeType ?? ''),
+    });
+    sendSuccess(
+      res,
+      result,
+      `${result.lines.length} line(s) read from the scan`
+    );
   } catch (error) {
     next(error);
   }

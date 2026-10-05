@@ -109,6 +109,8 @@ import BusinessDetailsScreen
  */
 import BusinessCategoriesScreen
   from '../screens/business/BusinessCategoriesScreen';
+import BusinessScanOrderScreen
+  from '../screens/business/BusinessScanOrderScreen';
 
 import BusinessSubCategoriesScreen
   from '../screens/business/BusinessSubCategoriesScreen';
@@ -583,6 +585,10 @@ function BusinessHomeStack() {
 
       {/* 3. Main Categories Page: 4 Main Categories */}
       <Stack.Screen name="BusinessCategoriesScreen" component={BusinessCategoriesScreen} />
+      {/* Scan Order: photograph the written list instead of tapping it in.
+          It ends at the SAME confirm the assistant uses, so there is one
+          order flow with two ways in. */}
+      <Stack.Screen name="BusinessScanOrder" component={BusinessScanOrderScreen} />
 
       {/* 4. Existing Services: SubCategories & Items */}
       <Stack.Screen name="BusinessSubCategoriesScreen" component={BusinessSubCategoriesScreen} />

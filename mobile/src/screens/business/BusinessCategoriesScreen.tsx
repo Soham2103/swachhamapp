@@ -413,6 +413,21 @@ export default function BusinessCategoriesScreen({ navigation, route }: any) {
         </View>
       </View>
 
+      {/* SCAN ORDER — the shortcut PAST the catalogue, so it sits above it
+          and below the search, where "I already have the list written down"
+          is answered before the tapping starts. It leads to its own screen
+          and changes nothing about the grid below. */}
+      <TouchableOpacity
+        style={styles.scanButton}
+        onPress={() => navigation.navigate('BusinessScanOrder')}
+        activeOpacity={0.85}
+        accessibilityRole="button"
+        accessibilityLabel="Scan Order: photograph a written order instead of selecting items"
+      >
+        <Ionicons name="scan-outline" size={20} color={COLORS.Surface} />
+        <Text style={styles.scanButtonText}>SCAN ORDER</Text>
+      </TouchableOpacity>
+
       {errorBanner}
 
       {isSearchActive ? (
@@ -636,6 +651,25 @@ const styles = StyleSheet.create({
    * second row off the screen.
    */
   searchWrap: { paddingHorizontal: SPACING.md, paddingBottom: SPACING.sm },
+  /* The width of the search bar above it, so the two read as one block. */
+  scanButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.sm,
+    height: 48,
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.sm,
+    borderRadius: BORDER_RADIUS.md,
+    backgroundColor: COLORS.Primary,
+  },
+  scanButtonText: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    color: COLORS.Surface,
+  },
   searchBar: {
     flexDirection: 'row',
     alignItems: 'center',

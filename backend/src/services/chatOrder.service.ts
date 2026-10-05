@@ -257,7 +257,7 @@ function stripServicePhrases(text: string): string {
  * ITEM MATCHING
  * =================================================================== */
 
-interface ItemMatch {
+export interface ItemMatch {
   item: BusinessItem;
   score: number;
 }
@@ -271,7 +271,13 @@ interface ItemMatch {
  * matches nothing returns nothing -- the answer to an unknown word is "not
  * available", never the nearest thing on the list.
  */
-function matchItems(phrase: string, catalogue: BusinessItem[]): ItemMatch[] {
+/*
+ * EXPORTED for the scan flow, which matches the same way against the same
+ * catalogue. A photographed order and a typed one must resolve "2 bath
+ * towels" to the same catalogue row, and a second matcher is how they would
+ * come to disagree.
+ */
+export function matchItems(phrase: string, catalogue: BusinessItem[]): ItemMatch[] {
   const words = normalise(phrase).split(' ').filter((w) => w && !NOISE.has(w));
   if (words.length === 0) return [];
 
@@ -478,7 +484,7 @@ export function parseOrderMessage(raw: string): ParsedMessage {
  * =================================================================== */
 
 /** The business behind the signed-in user. Never taken from the request. */
-async function businessIdFor(businessUserId: string): Promise<string> {
+export async function businessIdFor(businessUserId: string): Promise<string> {
   const owner = await query<{ business_id: string }>(
     `SELECT business_id FROM business_users WHERE id = ?`,
     [businessUserId]
@@ -488,12 +494,12 @@ async function businessIdFor(businessUserId: string): Promise<string> {
 }
 
 /** code -> the name the catalogue gives it, e.g. wash_iron -> "Wash & Iron". */
-async function serviceNames(): Promise<Map<string, string>> {
+export async function serviceNames(): Promise<Map<string, string>> {
   const rows = await getServiceTypes();
   return new Map(rows.map((row) => [row.code, row.name]));
 }
 
-function optionsFor(item: BusinessItem, names: Map<string, string>) {
+export function optionsFor(item: BusinessItem, names: Map<string, string>) {
   return item.service_types.map((code) => ({ code, name: names.get(code) ?? code }));
 }
 
