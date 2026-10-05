@@ -13,6 +13,19 @@
        without showing a dialog, and the app's permission list carried no
        Microphone entry at all. -->
   <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  <!-- CHOOSING A SCANNED ORDER FROM THE GALLERY. Declared here by hand for
+       the same reason RECORD_AUDIO above is: this project keeps its own
+       android/ folder, so app.json's config plugins never run and the
+       expo-image-picker plugin never reaches this file. Without the
+       declaration Android refuses the request without showing a dialog,
+       exactly as it did for the microphone.
+
+       TWO PERMISSIONS, BY ANDROID VERSION. READ_MEDIA_IMAGES is the
+       Android 13+ name; before that it was READ_EXTERNAL_STORAGE, capped
+       at API 32 so it is not requested on versions that replaced it.
+       Taking the photo uses CAMERA, declared above. -->
+  <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
   <queries>
     <!-- THE SPEECH RECOGNISER, for the same package-visibility reason as the
          PDF viewers below: on Android 11+ the app cannot see a service it

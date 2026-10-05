@@ -102,16 +102,29 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
   const pick = async (from: 'camera' | 'library') => {
     setError('');
     try {
-      const permission = from === 'camera'
-        ? await ImagePicker.requestCameraPermissionsAsync()
-        : await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (permission.status !== 'granted') {
-        setError(
-          from === 'camera'
-            ? 'Camera permission is needed to photograph the order.'
-            : 'Photo permission is needed to choose a scan.'
-        );
-        return;
+      /*
+       * THE CAMERA IS GATED ON ITS PERMISSION. THE GALLERY IS NOT.
+       *
+       * Opening the gallery goes through Android's own photo picker, which
+       * returns one chosen image and needs no permission at all — the OS
+       * never hands the app access to the library. Demanding one first
+       * would be asking for more than the task needs, and on a device where
+       * the request is refused it would block a path that would have worked.
+       *
+       * So the library is simply launched. If the device really cannot open
+       * it, the launch throws and the catch below says so — which is a
+       * truer message than guessing at a permission beforehand.
+       */
+      if (from === 'camera') {
+        const permission = await ImagePicker.requestCameraPermissionsAsync();
+        if (permission.status !== 'granted') {
+          setError(
+            permission.canAskAgain
+              ? 'Camera permission is needed to photograph the order.'
+              : 'Camera permission is blocked. Allow it in Settings, or upload a scan instead.'
+          );
+          return;
+        }
       }
 
       const options: ImagePicker.ImagePickerOptions = {
