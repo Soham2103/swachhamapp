@@ -45,37 +45,40 @@ const money = (n: number) =>
 
 export default function SuperAdminDailyReportScreen({ navigation }: any) {
   /*
-   * Today, in IST, is the default — the report an Admin opens this screen for
-   * most days. It is a real selection, not a placeholder: the field names the
-   * day in full, so nobody generates a document for a date they did not read.
+   * Today in IST is the default start and end date — the report an Admin opens
+   * this screen for most days. Selecting a different start or end date creates a range.
    */
-  const [date, setDate] = useState<string>(todayIST());
+  const [from, setFrom] = useState<string>(todayIST());
+  const [to, setTo] = useState<string>(todayIST());
   const [segment, setSegment] = useState<DailySegment>('B2B');
   const [report, setReport] = useState<DailyReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  /** Whether the calendar sheet is open. */
-  const [picking, setPicking] = useState(false);
+  /** Whether the calendar sheet is open for 'from' or 'to'. */
+  const [picking, setPicking] = useState<'from' | 'to' | null>(null);
 
-  const load = useCallback(async (forDate: string, forSegment: DailySegment) => {
+  const load = useCallback(async (fromDate: string, toDate: string, forSegment: DailySegment) => {
     setLoading(true);
     setError('');
     try {
-      setReport(await superAdminApi.getDailyReport({ date: forDate, segment: forSegment }));
+      setReport(await superAdminApi.getDailyReport({ from: fromDate, to: toDate, segment: forSegment }));
     } catch (e: any) {
-      setError(extractErrorMessage(e, 'Could not load that day.'));
-      // Cleared rather than left behind: yesterday's figures under an error
-      // about today would read as today's.
+      setError(extractErrorMessage(e, 'Could not load report for that period.'));
+      // Cleared rather than left behind: previous figures under an error
+      // would read as current figures.
       setReport(null);
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => { void load(date, segment); }, [date, segment, load]);
+  useEffect(() => { void load(from, to, segment); }, [from, to, segment, load]);
 
-  /** `DailyReport_B2B_04-10-2026` — the same name the server puts on the file. */
-  const fileBase = `DailyReport_${segment}_${date.split('-').reverse().join('-')}`;
+  const isSingleDay = from === to;
+  /** `DailyReport_B2B_04-10-2026` or `DailyReport_B2B_01-10-2026_to_04-10-2026`. */
+  const fileBase = isSingleDay
+    ? `DailyReport_${segment}_${from.split('-').reverse().join('-')}`
+    : `DailyReport_${segment}_${from.split('-').reverse().join('-')}_to_${to.split('-').reverse().join('-')}`;
 
   return (
     <SafeAreaView style={sa.container} edges={['top']}>
@@ -87,26 +90,38 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
       </View>
 
       <ScrollView contentContainerStyle={sa.scroll}>
-        {/* ---- THE DAY ----
-            THE FIELD-AND-CALENDAR DIRECT ENTRY USES, not a scrolling strip.
-            A strip can only offer the days it was built with — a fortnight —
-            so a report for last quarter was simply unreachable, and the two
-            admin screens that ask for a past date asked for it two different
-            ways. This is the same control, the same component and the same
-            `maxDate` guard: a daily report is about a day that has happened,
-            and a future one could only ever produce an empty document. */}
-        <Text style={sa.label}>DATE</Text>
-        <TouchableOpacity
-          style={styles.select}
-          onPress={() => setPicking(true)}
-          accessibilityRole="button"
-          accessibilityLabel={`Report date: ${formatLongDateIST(date)}`}
-          accessibilityHint="Opens a calendar to choose the day to report on."
-        >
-          <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
-          <Text style={styles.selectText}>{formatLongDateIST(date)}</Text>
-          <Ionicons name="chevron-down" size={18} color={COLORS.TextSecondary} />
-        </TouchableOpacity>
+        {/* ---- DATE RANGE ---- */}
+        <Text style={sa.label}>DATE RANGE</Text>
+        <View style={{ flexDirection: 'row', gap: SPACING.sm }}>
+          <View style={sa.flex}>
+            <Text style={[sa.cardMeta, { marginBottom: 4 }]}>FROM</Text>
+            <TouchableOpacity
+              style={styles.select}
+              onPress={() => setPicking('from')}
+              accessibilityRole="button"
+              accessibilityLabel={`Report start date: ${formatLongDateIST(from)}`}
+              accessibilityHint="Opens a calendar to choose the start date."
+            >
+              <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+              <Text style={styles.selectText} numberOfLines={1}>{formatLongDateIST(from)}</Text>
+              <Ionicons name="chevron-down" size={16} color={COLORS.TextSecondary} />
+            </TouchableOpacity>
+          </View>
+          <View style={sa.flex}>
+            <Text style={[sa.cardMeta, { marginBottom: 4 }]}>TO</Text>
+            <TouchableOpacity
+              style={styles.select}
+              onPress={() => setPicking('to')}
+              accessibilityRole="button"
+              accessibilityLabel={`Report end date: ${formatLongDateIST(to)}`}
+              accessibilityHint="Opens a calendar to choose the end date."
+            >
+              <Ionicons name="calendar-outline" size={18} color={COLORS.Primary} />
+              <Text style={styles.selectText} numberOfLines={1}>{formatLongDateIST(to)}</Text>
+              <Ionicons name="chevron-down" size={16} color={COLORS.TextSecondary} />
+            </TouchableOpacity>
+          </View>
+        </View>
 
         {/* ---- THE TYPE ----
             Two options rather than a toggle with a default meaning, because
@@ -142,7 +157,7 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
             <View style={[sa.errorBox, { marginTop: SPACING.md }]}>
               <Text style={sa.errorText}>{error}</Text>
             </View>
-            <TouchableOpacity style={sa.buttonGhost} onPress={() => void load(date, segment)}>
+            <TouchableOpacity style={sa.buttonGhost} onPress={() => void load(from, to, segment)}>
               <Text style={sa.buttonGhostText}>Try again</Text>
             </TouchableOpacity>
           </>
@@ -152,18 +167,29 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
               <Text style={sa.cardTitle}>
                 {report.totals.order_count} {report.segment} order
                 {report.totals.order_count === 1 ? '' : 's'}
+                {!isSingleDay ? ` (${formatLongDateIST(from)} – ${formatLongDateIST(to)})` : ''}
               </Text>
-              <Text style={sa.cardLine}>Basic {money(report.totals.basic_amount)}</Text>
-              <Text style={sa.cardMeta}>
-                CGST {money(report.totals.cgst)} · SGST {money(report.totals.sgst)}
-              </Text>
-              {/* Only when there is some — see the PDF's own note. An
-                  inter-state order's tax would otherwise be missing from a
-                  summary that looks complete. */}
-              {report.totals.igst > 0 ? (
-                <Text style={sa.cardMeta}>IGST {money(report.totals.igst)}</Text>
-              ) : null}
-              <Text style={sa.cardMeta}>
+              <View style={{ marginTop: SPACING.sm, gap: 4 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={[sa.cardLine, { fontWeight: '700' }]}>Basic Amount</Text>
+                  <Text style={[sa.cardLine, { fontWeight: '700' }]}>{money(report.totals.basic_amount)}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={sa.cardMeta}>CGST</Text>
+                  <Text style={[sa.cardMeta, { fontWeight: '600', color: COLORS.TextPrimary }]}>{money(report.totals.cgst)}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={sa.cardMeta}>SGST</Text>
+                  <Text style={[sa.cardMeta, { fontWeight: '600', color: COLORS.TextPrimary }]}>{money(report.totals.sgst)}</Text>
+                </View>
+                {report.totals.igst > 0 ? (
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={sa.cardMeta}>IGST</Text>
+                    <Text style={[sa.cardMeta, { fontWeight: '600', color: COLORS.TextPrimary }]}>{money(report.totals.igst)}</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={[sa.cardMeta, { marginTop: SPACING.xs }]}>
                 Tax shown at {report.gst_rate}% on the basic amount.
               </Text>
             </View>
@@ -174,19 +200,21 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
                 that one file. */}
             <View style={{ marginTop: SPACING.sm, gap: SPACING.sm }}>
               <ReportPdfActions
-                url={superAdminApi.dailyReportPdfUrl({ date, segment })}
+                url={superAdminApi.dailyReportPdfUrl({ from, to, segment })}
                 fileName={`${fileBase}.pdf`}
-                title={`Daily Report ${segment} ${date}`}
+                title={`Daily Report ${segment} ${isSingleDay ? from : `${from} to ${to}`}`}
                 disabled={loading}
               />
               <Text style={sa.cardMeta}>The file is named {fileBase}.pdf.</Text>
             </View>
 
-            {/* ---- THE ROWS, so the day can be read without opening a file ---- */}
+            {/* ---- THE ROWS, so the period can be read without opening a file ---- */}
             <Text style={[sa.label, { marginTop: SPACING.lg }]}>ON THE REPORT</Text>
             {report.rows.length === 0 ? (
               <Text style={sa.cardMeta}>
-                No {segment} orders were placed on {formatLongDateIST(date)}.
+                {isSingleDay
+                  ? `No ${segment} orders were placed on ${formatLongDateIST(from)}.`
+                  : `No ${segment} orders were placed between ${formatLongDateIST(from)} and ${formatLongDateIST(to)}.`}
               </Text>
             ) : (
               report.rows.map((row) => (
@@ -194,6 +222,7 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
                   <Text style={sa.cardTitle} numberOfLines={1}>
                     {row.establishment_name}
                   </Text>
+                  <Text style={sa.cardMeta}>{row.date}</Text>
                   <Text style={sa.cardLine}>Basic {money(row.basic_amount)}</Text>
                   <Text style={sa.cardMeta}>
                     CGST {money(row.cgst)} · SGST {money(row.sgst)}
@@ -209,15 +238,21 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
       {/* The calendar the rest of the admin side already uses. `maxDate`
           keeps the report in the past, for the reason the field above gives. */}
       <SorterCalendar
-        visible={picking}
-        value={date}
+        visible={picking !== null}
+        value={picking === 'to' ? to : from}
         maxDate={todayIST()}
-        title="Report date"
+        title={picking === 'to' ? 'End date' : 'Start date'}
         onSelect={(key) => {
-          setDate(key);
-          setPicking(false);
+          if (picking === 'to') {
+            setTo(key);
+            if (key < from) setFrom(key);
+          } else {
+            setFrom(key);
+            if (to < key) setTo(key);
+          }
+          setPicking(null);
         }}
-        onClose={() => setPicking(false)}
+        onClose={() => setPicking(null)}
       />
     </SafeAreaView>
   );

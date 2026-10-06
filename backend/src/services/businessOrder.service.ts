@@ -13,6 +13,8 @@ import { pickupAddressOf, OrderPickupAddress } from './manualAddress.service';
 import { resolveBusinessPrices, priceKey } from './priceList.service';
 import { normaliseMobileOrNull } from './businessContact.service';
 import { catalogueScope, guestCategoryFilter, isGuest } from './guestCatalogue';
+import { buildInvoice } from './gstInvoice.service';
+import { deleteInvoiceForBusiness, recordInvoice } from './invoiceHistory.service';
 
 const LAUNDRY_TYPE_CODE: Record<string, string> = { hotel: 'H', guest: 'G' };
 
@@ -1570,6 +1572,135 @@ async function scheduleDelivery(
       slot_end: delivery.end,
     },
   };
+}
+
+export async function deleteOrderForBusiness(
+  businessId: string,
+  orderId: string,
+  performedByUserId?: string
+): Promise<{ id: string; order_number: string }> {
+  const orderRes = await query<any>(
+    `SELECT o.id, o.order_number, o.status, o.created_at, o.laundry_type,
+            DATE_FORMAT(DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)), '%Y-%m-%d') AS order_date
+       FROM orders o
+       JOIN business_users bu ON bu.id = o.business_user_id
+      WHERE bu.business_id = ? AND o.id = ?`,
+    [config.BUSINESS_TZ_OFFSET, businessId, orderId]
+  );
+
+  const order = orderRes.rows[0];
+  if (!order) {
+    throw new AppError('Order not found.', 404);
+  }
+
+  const dateOnly = (value: unknown): string =>
+    value instanceof Date
+      ? `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(
+          value.getDate()
+        ).padStart(2, '0')}`
+      : String(value ?? '').slice(0, 10);
+
+  // Check if an issued invoice in business_invoices covers this order
+  const invoiceRes = await query<any>(
+    `SELECT id, invoice_number, period_from, period_to, laundry_type, billing_cycle, discount_percent
+       FROM business_invoices
+      WHERE business_id = ?
+        AND period_from <= ? AND period_to >= ?
+        AND (laundry_type = ? OR laundry_type IS NULL)
+      ORDER BY id DESC
+      LIMIT 1`,
+    [businessId, order.order_date, order.order_date, order.laundry_type]
+  );
+
+  const invoice = invoiceRes.rows[0];
+  if (invoice) {
+    const receiptRes = await query<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM business_payment_receipts
+        WHERE business_id = ? AND invoice_number = ?`,
+      [businessId, invoice.invoice_number]
+    );
+    if (Number(receiptRes.rows[0]?.n || 0) > 0) {
+      throw new AppError(
+        `Order ${order.order_number} belongs to invoice ${invoice.invoice_number} which has a payment recorded against it and cannot be deleted. Delete the payment receipt first if this order must be removed.`,
+        409
+      );
+    }
+  }
+
+  // Find affected laundry batches
+  const batchRes = await query<{ batch_id: string }>(
+    `SELECT DISTINCT batch_id FROM batch_order_items WHERE order_id = ?`,
+    [order.id]
+  );
+  const affectedBatchIds = batchRes.rows.map((r: any) => String(r.batch_id));
+
+  // Remove messages and notifications directly associated with this order
+  await query(`DELETE FROM business_messages WHERE order_id = ?`, [order.id]);
+  await query(`DELETE FROM notifications WHERE order_id = ?`, [order.id]);
+
+  // Delete the order (MySQL cascades to all child tables)
+  await query(`DELETE FROM orders WHERE id = ?`, [order.id]);
+
+  // Recalculate totals for affected laundry batches
+  for (const batchId of affectedBatchIds) {
+    await query(
+      `UPDATE laundry_batches b
+          SET item_count = (SELECT COALESCE(SUM(quantity), 0) FROM batch_order_items boi WHERE boi.batch_id = b.id),
+              total_weight_kg = (SELECT COALESCE(SUM(weight_kg), 0) FROM batch_order_items boi WHERE boi.batch_id = b.id)
+        WHERE b.id = ?`,
+      [batchId]
+    );
+  }
+
+  // Update or withdraw invoice covering this period
+  if (invoice) {
+    const fromStr = dateOnly(invoice.period_from);
+    const toStr = dateOnly(invoice.period_to);
+
+    const remainingRes = await query<{ n: number }>(
+      `SELECT COUNT(*) AS n
+         FROM orders o
+         JOIN business_users bu ON bu.id = o.business_user_id
+        WHERE bu.business_id = ?
+          AND o.status <> 'CANCELLED'
+          AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) BETWEEN ? AND ?
+          AND (o.laundry_type = ? OR ? IS NULL)`,
+      [
+        businessId,
+        config.BUSINESS_TZ_OFFSET,
+        fromStr,
+        toStr,
+        invoice.laundry_type,
+        invoice.laundry_type,
+      ]
+    );
+    const remainingCount = Number(remainingRes.rows[0]?.n || 0);
+    if (remainingCount === 0) {
+      await deleteInvoiceForBusiness(businessId, String(invoice.id));
+    } else {
+      try {
+        const rebuilt = await buildInvoice(
+          businessId,
+          fromStr,
+          toStr,
+          invoice.laundry_type,
+          Number(invoice.discount_percent || 0),
+          false,
+          true
+        );
+        await recordInvoice(rebuilt, { cycle: invoice.billing_cycle });
+      } catch (err: any) {
+        logger.warn(`[deleteOrderForBusiness] Could not recalculate invoice ${invoice.invoice_number}: ${err?.message}`);
+      }
+    }
+  }
+
+  logger.info(
+    `[Order] ${order.order_number} (#${order.id}) deleted for business #${businessId}` +
+      (performedByUserId ? ` by super admin ${performedByUserId}` : '')
+  );
+
+  return { id: String(order.id), order_number: order.order_number };
 }
 
 export {

@@ -126,12 +126,13 @@ async function main() {
 
   const html = buildBusinessOrderPdfHtml(ORDER, null);
 
-  // -- the two weight columns are gone from the item table --
+  // -- the two weight columns and Category column are gone from the item table --
   const thead = html.slice(html.indexOf('<thead>'), html.indexOf('</thead>'));
   check('the Std. Weight column header is gone', !thead.includes('Std. Weight'), thead.replace(/\s+/g, ' ').slice(0, 120));
   check('the item table has no Weight column header', !/>\s*Weight\s*</.test(thead));
-  check('the columns kept are #, Item, Category, Qty, Unit',
-    ['>#<', '>Item<', '>Category<', '>Qty<', '>Unit<'].every((h) => thead.includes(h)));
+  check('the Category column header is gone', !thead.includes('Category'), thead.replace(/\s+/g, ' ').slice(0, 120));
+  check('the columns kept are #, Item, Qty, Unit',
+    ['>#<', '>Item<', '>Qty<', '>Unit<'].every((h) => thead.includes(h)));
 
   // -- the Service column is gone from the item table --
   // This is the only Order Detail template in the app, so asserting it here
@@ -142,12 +143,12 @@ async function main() {
 
   const tbody = html.slice(html.indexOf('<tbody>'), html.indexOf('</tbody>'));
   const cellsPerRow = (tbody.match(/<tr>[\s\S]*?<\/tr>/)?.[0].match(/<td/g) || []).length;
-  check('each item row carries five cells, not six', cellsPerRow === 5, `${cellsPerRow} cells`);
+  check('each item row carries four cells, not five or six', cellsPerRow === 4, `${cellsPerRow} cells`);
 
-  // The total must still land under the Qty column now that a column has gone.
+  // The total must still land under the Qty column now that columns have gone.
   const tfoot = html.slice(html.indexOf('<tfoot>'), html.indexOf('</tfoot>'));
-  check('the Total Quantity label spans the three columns left of Qty',
-    tfoot.includes('colspan="3"'), tfoot.replace(/\s+/g, ' ').slice(0, 160));
+  check('the Total Quantity label spans the two columns left of Qty',
+    tfoot.includes('colspan="2"'), tfoot.replace(/\s+/g, ' ').slice(0, 160));
   check('no per-item weight value is printed',
     !tbody.includes('0.50') && !tbody.includes('5.00 kg') && !/\bkg\b/.test(tbody),
     'no kg in the rows');
@@ -169,15 +170,13 @@ async function main() {
   const titleStyle = html.slice(html.indexOf('.doctitle'), html.indexOf('.doctitle') + 200);
   check('the heading is centred', titleStyle.includes('text-align: center'), titleStyle.split('\n')[0]);
 
-  /* ---- THE ITEMS COME BEFORE THE ORDER INFORMATION ----
+  /* ---- THE ORDER INFORMATION COMES BEFORE THE ITEMS ----
    *
-   * The item list is what the document is read for; the order's metadata is
-   * reference material and follows it. Asserted by position, because the two
-   * sections are otherwise unchanged and a revert would be invisible. */
+   * Order Information is at the top; the items list follows. */
   const itemsAt = html.indexOf('<h2>Items</h2>');
   const orderInfoAt = html.indexOf('<h2>Order Information</h2>');
-  check('the Items section precedes Order Information', itemsAt > -1 && itemsAt < orderInfoAt,
-    `Items at ${itemsAt}, Order Information at ${orderInfoAt}`);
+  check('Order Information precedes the Items section', orderInfoAt > -1 && orderInfoAt < itemsAt,
+    `Order Information at ${orderInfoAt}, Items at ${itemsAt}`);
 
   /* ---- NO BUSINESS INFORMATION SECTION ----
    *
@@ -188,13 +187,13 @@ async function main() {
   check('no Business Name field remains', !html.includes('Business Name:'));
   check('no Address field remains', !html.includes('Address:'));
 
-  // -- the order placer's mobile, now the value of "Placed By" --
-  const orderInfo = html.slice(orderInfoAt);
+  // -- the order placer's name and mobile in "Placed By" --
+  const orderInfo = html.slice(orderInfoAt, itemsAt > -1 ? itemsAt : undefined);
   check('the separate Mobile Number heading is gone',
     !html.includes('Mobile Number:'));
-  check('Placed By carries the mobile of whoever PLACED the order',
-    orderInfo.includes('Placed By:') && orderInfo.includes(ORDER.business_mobile),
-    ORDER.business_mobile);
+  check('Placed By carries the name and mobile of whoever PLACED the order',
+    orderInfo.includes('Placed By:') && orderInfo.includes(ORDER.contact_person_name) && orderInfo.includes(ORDER.business_mobile),
+    `${ORDER.contact_person_name} (${ORDER.business_mobile})`);
   check('the mobile appears exactly once',
     (html.match(new RegExp(ORDER.business_mobile, 'g')) || []).length === 1,
     `${(html.match(new RegExp(ORDER.business_mobile, 'g')) || []).length} occurrence(s)`);
@@ -207,7 +206,7 @@ async function main() {
   check('the item names are still listed',
     ORDER.items.every((i: any) => html.includes(i.service_name)));
   check('no price appears anywhere on a business order',
-    !/₹|INR|Amount|Subtotal|Grand total/i.test(html));
+    !/₹|\bINR\b|Amount|Subtotal|Grand total/i.test(html));
 
   /* ---- the establishment name leads the document ---- */
   check('the establishment name is printed as the document heading',
@@ -263,7 +262,7 @@ async function main() {
          FROM orders o JOIN business_users bu ON bu.id = o.business_user_id
         WHERE o.status <> 'CANCELLED' GROUP BY bu.business_id LIMIT 1`
     );
-    const invoice = await buildInvoice(String(row.rows[0].bid), row.rows[0].f, row.rows[0].t);
+    const invoice = await buildInvoice(String(row.rows[0].bid));
     check('the invoice carries the full number internally',
       invoice.invoice_number.length > 10, invoice.invoice_number);
     check('and a 12-character number to show',

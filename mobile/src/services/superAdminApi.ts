@@ -1223,8 +1223,10 @@ export interface RegisteredUserReport {
 export type DailySegment = 'B2B' | 'B2C';
 
 export interface DailyReportQuery {
-  /** YYYY-MM-DD. */
-  date: string;
+  /** YYYY-MM-DD. Optional if from/to provided. */
+  date?: string;
+  from?: string;
+  to?: string;
   segment: DailySegment;
 }
 
@@ -1244,6 +1246,8 @@ export interface DailyReportRow {
 export interface DailyReport {
   segment: DailySegment;
   date: string;
+  from?: string;
+  to?: string;
   rows: DailyReportRow[];
   totals: {
     order_count: number;
@@ -2301,17 +2305,31 @@ const superAdminApi = {
    * `invoicePdfUrl` for why the token is attached separately.
    */
   getDailyReport: async (params: DailyReportQuery): Promise<DailyReport> => {
+    const from = params.from || params.date;
+    const to = params.to || params.date;
     const res = await apiClient.get<ApiResponse<DailyReport>>(
       '/api/super-admin/reports/daily',
-      { params: { date: params.date, segment: params.segment } }
+      {
+        params: {
+          from,
+          to,
+          date: from,
+          segment: params.segment,
+        },
+      }
     );
     return res.data.data;
   },
 
-  dailyReportPdfUrl: (params: DailyReportQuery): string =>
-    `${API_BASE_URL}/api/super-admin/reports/daily.pdf`
-      + `?date=${encodeURIComponent(params.date)}`
-      + `&segment=${encodeURIComponent(params.segment)}`,
+  dailyReportPdfUrl: (params: DailyReportQuery): string => {
+    const from = params.from || params.date || '';
+    const to = params.to || params.date || '';
+    return `${API_BASE_URL}/api/super-admin/reports/daily.pdf`
+      + `?from=${encodeURIComponent(from)}`
+      + `&to=${encodeURIComponent(to)}`
+      + `&date=${encodeURIComponent(from)}`
+      + `&segment=${encodeURIComponent(params.segment)}`;
+  },
 
   /**
    * The Business Profile PDF for ONE business.
@@ -2366,6 +2384,20 @@ const superAdminApi = {
   ): Promise<{ business: { id: string; name: string }; order: BusinessOrderDetail }> => {
     const res = await apiClient.get<
       ApiResponse<{ business: { id: string; name: string }; order: BusinessOrderDetail }>
+    >(`/api/super-admin/business-account/${businessId}/orders/${orderId}`);
+    return res.data.data;
+  },
+
+  /**
+   * Permanently deletes one order and its associated data for this business,
+   * updating any related totals or records so they remain accurate.
+   */
+  deleteBusinessAccountOrder: async (
+    businessId: string,
+    orderId: string
+  ): Promise<{ id: string; order_number: string }> => {
+    const res = await apiClient.delete<
+      ApiResponse<{ id: string; order_number: string }>
     >(`/api/super-admin/business-account/${businessId}/orders/${orderId}`);
     return res.data.data;
   },

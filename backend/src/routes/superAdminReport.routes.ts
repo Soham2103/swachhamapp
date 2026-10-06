@@ -18,7 +18,7 @@ import {
   buildRegisteredUserPdf, buildRegisteredUserXlsx,
 } from '../services/registeredUserReportExport.service';
 import {
-  buildDailyReport, dailyReportFileName, resolveReportDate, resolveSegment,
+  buildDailyReport, dailyReportFileName, resolveReportDate, resolveReportDateRange, resolveSegment,
 } from '../services/dailyReport.service';
 import { buildDailyReportPdf } from '../services/dailyReportPdf.service';
 
@@ -447,9 +447,15 @@ router.get('/reports/registered-users.xlsx', async (req: Request, res: Response,
 /** The rows and the totals, for the screen. */
 router.get('/reports/daily', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { from, to } = resolveReportDateRange(
+      req.query.from,
+      req.query.to,
+      req.query.date
+    );
     const report = await buildDailyReport(
       resolveSegment(req.query.segment),
-      resolveReportDate(req.query.date)
+      from,
+      to
     );
     sendSuccess(
       res,
@@ -468,9 +474,15 @@ router.get('/reports/daily', async (req: Request, res: Response, next: NextFunct
  */
 router.get('/reports/daily.pdf', async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const { from, to } = resolveReportDateRange(
+      req.query.from,
+      req.query.to,
+      req.query.date
+    );
     const report = await buildDailyReport(
       resolveSegment(req.query.segment),
-      resolveReportDate(req.query.date)
+      from,
+      to
     );
     const pdf = await buildDailyReportPdf(report);
     res.setHeader('Content-Type', 'application/pdf');

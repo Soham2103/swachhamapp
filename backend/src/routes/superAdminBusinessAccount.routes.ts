@@ -25,7 +25,7 @@ import {
   importWalkingOrder,
 } from '../services/walkingOrderImport.service';
 import { cycleForBusiness, periodFor } from '../services/billingCycle.service';
-import { getOrderForBusiness } from '../services/businessOrder.service';
+import { getOrderForBusiness, deleteOrderForBusiness } from '../services/businessOrder.service';
 import { config } from '../config/env';
 import {
   listReceipts,
@@ -336,6 +336,30 @@ router.get(
       const business = await assertBusiness(req.params.businessId);
       const order = await getOrderForBusiness(business.id, req.params.orderId);
       sendSuccess(res, { business, order }, 'Order fetched successfully');
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * DELETE /api/super-admin/business-account/:businessId/orders/:orderId
+ *
+ * Permanently deletes one order and its associated data for this business,
+ * updating any related totals or records (batches, invoices) so they remain accurate.
+ */
+router.delete(
+  '/business-account/:businessId/orders/:orderId',
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const business = await assertBusiness(req.params.businessId);
+      const deleted = await deleteOrderForBusiness(
+        business.id,
+        req.params.orderId,
+        authReq.user?.id
+      );
+      sendSuccess(res, deleted, `Order ${deleted.order_number} deleted successfully.`);
     } catch (error) {
       next(error);
     }

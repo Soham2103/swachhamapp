@@ -98,8 +98,10 @@ export interface DailyReportTotals {
 
 export interface DailyReport {
   segment: DailySegment;
-  /** YYYY-MM-DD. */
+  /** YYYY-MM-DD or 'YYYY-MM-DD to YYYY-MM-DD'. */
   date: string;
+  from: string;
+  to: string;
   rows: DailyReportRow[];
   totals: DailyReportTotals;
   /** Percent, from configuration — named on the document so it is auditable. */
@@ -121,6 +123,37 @@ export function resolveReportDate(input: unknown): string {
   return date;
 }
 
+/** Resolves the date range (from and to), supporting fallback to a single date. */
+export function resolveReportDateRange(
+  fromInput: unknown,
+  toInput: unknown,
+  fallbackDateInput?: unknown
+): { from: string; to: string } {
+  let from = typeof fromInput === 'string' && fromInput.trim() ? fromInput.trim() : '';
+  let to = typeof toInput === 'string' && toInput.trim() ? toInput.trim() : '';
+  const fallback =
+    typeof fallbackDateInput === 'string' && fallbackDateInput.trim()
+      ? fallbackDateInput.trim()
+      : '';
+
+  if (!from && fallback) from = fallback;
+  if (!to && fallback) to = fallback;
+  if (!from && to) from = to;
+  if (!to && from) to = from;
+
+  if (!from || !to) {
+    throw new AppError('Please choose a start and end date for the report.', 400);
+  }
+  if (!DATE_ONLY.test(from) || !DATE_ONLY.test(to)) {
+    throw new AppError('The report dates must be in YYYY-MM-DD form.', 400);
+  }
+  if (to < from) {
+    throw new AppError('The end date cannot be earlier than the start date.', 400);
+  }
+
+  return { from, to };
+}
+
 /** The segment asked for, or a refusal. */
 export function resolveSegment(input: unknown): DailySegment {
   const segment = String(input ?? '').trim().toUpperCase();
@@ -128,24 +161,34 @@ export function resolveSegment(input: unknown): DailySegment {
   throw new AppError('Choose either the B2B or the B2C report.', 400);
 }
 
-/** `DailyReport_B2B_04-10-2026.pdf` — the day, as a person writes it. */
+/** `DailyReport_B2B_04-10-2026.pdf` — formatted date, as a person writes it. */
 export function dailyReportFileName(report: DailyReport, extension: 'pdf'): string {
-  const [year, month, day] = report.date.split('-');
-  return `DailyReport_${report.segment}_${day}-${month}-${year}.${extension}`;
+  const from = report.from || report.date;
+  const to = report.to || report.date;
+  if (from === to || !to) {
+    const [year, month, day] = from.split('-');
+    return `DailyReport_${report.segment}_${day}-${month}-${year}.${extension}`;
+  }
+  const [y1, m1, d1] = from.split('-');
+  const [y2, m2, d2] = to.split('-');
+  return `DailyReport_${report.segment}_${d1}-${m1}-${y1}_to_${d2}-${m2}-${y2}.${extension}`;
 }
 
 /**
- * One day's orders for one segment.
+ * Orders for one segment within the date range.
  *
  * CANCELLED ORDERS ARE LEFT OUT. A cancelled order is not takings, and
  * including it would put tax in the totals on work that was never done.
  * Everything else is counted whatever stage it has reached: the report is
- * about what was taken in that day, not about what has since been delivered.
+ * about what was taken in across the date range, not about what has since been delivered.
  */
 export async function buildDailyReport(
   segment: DailySegment,
-  date: string
+  dateOrFrom: string,
+  toDate?: string
 ): Promise<DailyReport> {
+  const from = dateOrFrom;
+  const to = toDate || dateOrFrom;
   const tz = config.BUSINESS_TZ_OFFSET;
   const gstRate = Number(config.GST_RATE_PERCENT) || 0;
   const supplierState = config.COMPANY_STATE;
@@ -172,9 +215,9 @@ export async function buildDailyReport(
        LEFT JOIN businesses b      ON b.id = bu.business_id
        LEFT JOIN users u           ON u.id = o.user_id
       WHERE o.status <> 'CANCELLED'
-        AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) = ?
-      ORDER BY o.id ASC`,
-    [tz, tz, date]
+        AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) BETWEEN ? AND ?
+      ORDER BY o.created_at ASC, o.id ASC`,
+    [tz, tz, from, to]
   );
 
   const out: DailyReportRow[] = [];
@@ -225,5 +268,16 @@ export async function buildDailyReport(
     { order_count: 0, basic_amount: 0, cgst: 0, sgst: 0, igst: 0 }
   );
 
-  return { segment, date, rows: out, totals, gst_rate: gstRate, supplier_state: supplierState };
+  const dateLabel = from === to ? from : `${from} to ${to}`;
+
+  return {
+    segment,
+    date: dateLabel,
+    from,
+    to,
+    rows: out,
+    totals,
+    gst_rate: gstRate,
+    supplier_state: supplierState,
+  };
 }

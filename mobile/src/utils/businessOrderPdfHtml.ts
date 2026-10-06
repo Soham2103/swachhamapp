@@ -174,11 +174,9 @@ const ORDER_PDF_DOC_OPEN = `<!DOCTYPE html><html><head><meta charset="utf-8" />
   tr { page-break-inside: avoid; }
   h2 { page-break-after: avoid; }
   .wrap { word-break: break-word; overflow-wrap: anywhere; }
-  /* The width the Service column used to take is given back to the two
-     columns that carry real names, rather than left as slack spread evenly
-     across every column. Percentages, so the table still fits any page. */
-  .col-item { width: 46%; }
-  .col-cat { width: 26%; }
+  /* The width the Service and Category columns used to take is given back to the
+     Item column. Percentages, so the table still fits any page. */
+  .col-item { width: 72%; }
   tfoot td { border-top: 2px solid #D8E6DD; border-bottom: none; padding-top: 10px; }
   .tfoot-label { text-align: right; text-transform: uppercase; font-size: 11px; letter-spacing: .5px; color: #2D6A4F; font-weight: 700; }
   .tfoot-value { font-weight: 700; color: #1B4332; }
@@ -231,6 +229,18 @@ export function buildBusinessOrderPdfBody(
       ? `<div class="cell"><span class="v">${escapeHtml(guestLine)}</span></div>`
       : '';
 
+    /*
+     * WHO PLACED THIS ORDER.
+     *
+     * Shows both the business user's name and mobile number.
+     */
+    const placedByName = data.contact_person_name ? String(data.contact_person_name).trim() : '';
+    const placedByMobile = data.placed_by_mobile ? String(data.placed_by_mobile).trim() : '';
+    const placedBy =
+      placedByName && placedByMobile
+        ? `${placedByName} (${placedByMobile})`
+        : placedByName || placedByMobile || '';
+
     // NO AMOUNTS. A business order is weight-based from the business's
     // point of view: the price is an internal figure used to raise the
     // invoice, and the API deliberately sends none of it here. There is
@@ -281,7 +291,6 @@ export function buildBusinessOrderPdfBody(
       <tr>
         <td>${index + 1}</td>
         <td class="wrap">${escapeHtml(item.service_name)}</td>
-        <td class="wrap">${escapeHtml(item.category_name || '-')}</td>
         ${
           adjusted
             ? `<td class="num">${escapeHtml(item.original_quantity)}</td>
@@ -361,14 +370,23 @@ export function buildBusinessOrderPdfBody(
        block repeating its own name and address back to it is not information
        about the order. Everything below concerns the order itself. -->
 
-  <!-- THE ITEMS COME FIRST. What was ordered is what this document is read
-       for; the order's own metadata is reference material and follows it. The
-       screen orders these two the same way, so the PDF and the app read
-       alike. -->
+  <h2>Order Information</h2>
+  <div class="grid">
+    <div class="cell"><span class="k">Order Number:</span> <span class="v">${escapeHtml(data.order_number)}</span></div>
+    <div class="cell"><span class="k">Order Status:</span> <span class="pill">${escapeHtml((data.status || '').replace(/_/g, ' '))}</span></div>
+    <div class="cell"><span class="k">Order Date:</span> <span class="v">${escapeHtml(date)}</span></div>
+    <div class="cell"><span class="k">Order Time:</span> <span class="v">${escapeHtml(time)}</span></div>
+    <div class="cell"><span class="k">Laundry Type:</span> <span class="v">${escapeHtml(LAUNDRY_LABEL[data.laundry_type || ''] || '-')}</span></div>
+    ${guestCell}
+    <div class="cell"><span class="k">Order Type:</span> <span class="v">${escapeHtml(ORDER_LABEL[data.order_type || ''] || '-')}</span></div>
+    <div class="cell"><span class="k">Items:</span> <span class="v">${escapeHtml(data.item_count)} (Qty ${escapeHtml(data.total_quantity)})</span></div>
+    <div class="cell"><span class="k">Placed By:</span> <span class="v">${escapeHtml(placedBy)}</span></div>
+  </div>
+
   <h2>Items</h2>
   <table>
     <thead><tr>
-      <th>#</th><th class="col-item">Item</th><th class="col-cat">Category</th>${
+      <th>#</th><th class="col-item">Item</th>${
         adjusted
           ? `<th class="num">Ordered Qty</th><th class="num">Defective Qty</th><th class="num">Final Qty</th>`
           : `<th class="num">Qty</th>`
@@ -380,45 +398,16 @@ export function buildBusinessOrderPdfBody(
         <!-- The label spans everything left of the figure it belongs to, so
              the total sits under Final Qty when the table is split and under
              Qty when it is not. -->
-        <!-- Counts the columns to the LEFT of the quantity total, which is one
-             fewer since the Service column went: #, Item, Category (3), plus
-             the Ordered and Defective columns when the table is split (5). -->
-        <td colspan="${adjusted ? 5 : 3}" class="tfoot-label">Total Quantity</td>
+        <!-- Counts the columns to the LEFT of the quantity total: #, Item (2),
+             plus the Ordered and Defective columns when the table is split (4). -->
+        <td colspan="${adjusted ? 4 : 2}" class="tfoot-label">Total Quantity</td>
         <td class="num tfoot-value">${escapeHtml(data.total_quantity)}</td>
         <td${partial ? ` colspan="2"` : ''}></td>
       </tr>
     </tfoot>
   </table>
-  <h2>Order Information</h2>
-  <div class="grid">
-    <div class="cell"><span class="k">Order Number:</span> <span class="v">${escapeHtml(data.order_number)}</span></div>
-    <div class="cell"><span class="k">Order Status:</span> <span class="pill">${escapeHtml((data.status || '').replace(/_/g, ' '))}</span></div>
-    <div class="cell"><span class="k">Order Date:</span> <span class="v">${escapeHtml(date)}</span></div>
-    <div class="cell"><span class="k">Order Time:</span> <span class="v">${escapeHtml(time)}</span></div>
-    <div class="cell"><span class="k">Laundry Type:</span> <span class="v">${escapeHtml(LAUNDRY_LABEL[data.laundry_type || ''] || '-')}</span></div>
-    ${guestCell}
-    <div class="cell"><span class="k">Order Type:</span> <span class="v">${escapeHtml(ORDER_LABEL[data.order_type || ''] || '-')}</span></div>
-    <div class="cell"><span class="k">Items:</span> <span class="v">${escapeHtml(data.item_count)} (Qty ${escapeHtml(data.total_quantity)})</span></div>
 
-    <!-- WHO PLACED THIS ORDER.
-         ONE CELL, not two. The number IS the identification: a separate
-         "Mobile Number" heading repeated the same fact under a second label,
-         so the number now stands as the value of "Placed By" and the second
-         heading is gone.
-         placed_by_mobile is orders.placed_by_mobile and nothing else: the
-         number that passed OTP for the session this order was placed in. For
-         a business reached on several numbers that is whichever contact
-         actually placed it, so an order placed on an alternative contact's
-         number prints the alternative contact's number and never the
-         primary's.
-         EMPTY, not a substituted number, when the order carries none -- those
-         are orders from before the field existed, and no number is known to
-         be the right one for them. Nothing is printed in their place: a
-         stand-in here would read as an attribution. -->
-    <div class="cell"><span class="k">Placed By:</span> <span class="v">${escapeHtml(data.placed_by_mobile || '')}</span></div>
-  </div>
-
-${summary}
+  ${summary}
 
   <footer>Generated by SWACHHAM · ${escapeHtml(date)} ${escapeHtml(time)}</footer>
 `);

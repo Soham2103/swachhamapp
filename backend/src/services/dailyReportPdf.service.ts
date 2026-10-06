@@ -102,9 +102,13 @@ export function buildDailyReportPdf(report: DailyReport): Promise<Buffer> {
       .text(config.COMPANY_LEGAL_NAME, textLeft, MARGIN + 4);
     pdf.fillColor(THEME.TEXT).font('Helvetica-Bold').fontSize(12)
       .text(`Daily Report — ${report.segment}`, textLeft, pdf.y + 2);
+    const from = report.from || report.date;
+    const to = report.to || report.date;
+    const periodStr = from === to || !to ? dmy(from) : `${dmy(from)} to ${dmy(to)}`;
+
     pdf.fillColor(THEME.MUTED).font('Helvetica').fontSize(8)
       .text(
-        `${dmy(report.date)}   |   ${report.totals.order_count} order`
+        `${periodStr}   |   ${report.totals.order_count} order`
           + `${report.totals.order_count === 1 ? '' : 's'}   |   GST ${report.gst_rate}%`
           + `   |   Place of supply ${report.supplier_state}`,
         textLeft,
@@ -163,12 +167,12 @@ export function buildDailyReportPdf(report: DailyReport): Promise<Buffer> {
     });
 
     if (report.rows.length === 0) {
+      const emptyMsg =
+        from === to || !to
+          ? `No ${report.segment} orders were placed on ${dmy(from)}.`
+          : `No ${report.segment} orders were placed between ${dmy(from)} and ${dmy(to)}.`;
       pdf.fillColor(THEME.MUTED).font('Helvetica').fontSize(9)
-        .text(
-          `No ${report.segment} orders were placed on ${dmy(report.date)}.`,
-          left,
-          y + 6
-        );
+        .text(emptyMsg, left, y + 6);
       pdf.end();
       return;
     }

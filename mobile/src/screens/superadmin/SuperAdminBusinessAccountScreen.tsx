@@ -484,7 +484,7 @@ export default function SuperAdminBusinessAccountScreen({ navigation }: any) {
                   changes, so a tab can never briefly show the previous
                   business's rows while its own load is in flight. */}
               {tab === 'orders' ? (
-                <OrderDetailTab key={selected.id} business={selected} />
+                <OrderDetailTab key={selected.id} business={selected} onOrderDeleted={loadBusinesses} />
               ) : tab === 'invoices' ? (
                 <InvoiceHistoryTab key={selected.id} business={selected} />
               ) : tab === 'payments' ? (
@@ -574,7 +574,13 @@ function TabButton({ label, on, onPress }: { label: string; on: boolean; onPress
  * output. Backdating a walking order stays, because it creates an ORDER and
  * this is the order section.
  */
-function OrderDetailTab({ business }: { business: BusinessAccountSummary }) {
+function OrderDetailTab({
+  business,
+  onOrderDeleted,
+}: {
+  business: BusinessAccountSummary;
+  onOrderDeleted?: () => void;
+}) {
   const [orders, setOrders] = useState<BusinessAccountOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -694,6 +700,35 @@ function OrderDetailTab({ business }: { business: BusinessAccountSummary }) {
     } finally {
       setActionBusy(false);
     }
+  };
+
+  const confirmDeleteOrder = (order: BusinessAccountOrder) => {
+    setMenuOrder(null);
+    Alert.alert(
+      'Delete Order?',
+      `Are you sure you want to delete order ${order.order_number}?\n\nThis will permanently delete this order and its associated data, and update any related totals or records.\n\nThis cannot be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete Order',
+          style: 'destructive',
+          onPress: async () => {
+            setLoading(true);
+            setError('');
+            try {
+              await superAdminApi.deleteBusinessAccountOrder(business.id, order.id);
+              await load();
+              onOrderDeleted?.();
+            } catch (e: any) {
+              setLoading(false);
+              const msg = e?.response?.data?.message || e.message || 'Could not delete order';
+              setError(msg);
+              Alert.alert('Could not delete order', msg);
+            }
+          },
+        },
+      ]
+    );
   };
 
   if (loading) {
@@ -886,18 +921,38 @@ function OrderDetailTab({ business }: { business: BusinessAccountSummary }) {
                   <Text style={sa.choiceText}>Preparing PDF…</Text>
                 </View>
               ) : (
-                PDF_ACTIONS.map(({ action, icon, label }) => (
+                <>
+                  {PDF_ACTIONS.map(({ action, icon, label }) => (
+                    <TouchableOpacity
+                      key={action}
+                      style={sa.choice}
+                      onPress={() => menuOrder && runPdfAction(menuOrder, action)}
+                      accessibilityRole="button"
+                      accessibilityLabel={label}
+                    >
+                      <Ionicons name={icon as any} size={20} color={COLORS.Primary} />
+                      <Text style={sa.choiceText}>{label}</Text>
+                    </TouchableOpacity>
+                  ))}
                   <TouchableOpacity
-                    key={action}
-                    style={sa.choice}
-                    onPress={() => menuOrder && runPdfAction(menuOrder, action)}
+                    style={[
+                      sa.choice,
+                      {
+                        borderColor: '#FEE4E2',
+                        backgroundColor: '#FEF3F2',
+                        marginTop: SPACING.xs,
+                      },
+                    ]}
+                    onPress={() => menuOrder && confirmDeleteOrder(menuOrder)}
                     accessibilityRole="button"
-                    accessibilityLabel={label}
+                    accessibilityLabel="Delete order"
                   >
-                    <Ionicons name={icon as any} size={20} color={COLORS.Primary} />
-                    <Text style={sa.choiceText}>{label}</Text>
+                    <Ionicons name="trash-outline" size={20} color={COLORS.Error} />
+                    <Text style={[sa.choiceText, { color: COLORS.Error, fontWeight: '600' }]}>
+                      Delete Order
+                    </Text>
                   </TouchableOpacity>
-                ))
+                </>
               )}
             </View>
           </View>
