@@ -6,6 +6,7 @@ import {
   rejectRequest,
   resendCredentials,
   requestCounts,
+  updateRequestPayload,
 } from '../services/creationRequest.service';
 import {
   listManagers,
@@ -85,6 +86,27 @@ router.get('/requests/:id', async (req: Request, res: Response, next: NextFuncti
  * `email.sent: false` and the reason, and the queue offers Resend, which
  * takes a fresh password.
  */
+/**
+ * PATCH /api/super-admin/requests/:id
+ *
+ * Corrects a pending BUSINESS request's details before it is approved. The
+ * service re-validates the whole payload exactly as a submission is
+ * validated, so this cannot store anything a Manager could not have sent.
+ */
+router.patch('/requests/:id', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const authReq = req as AuthenticatedRequest;
+    const updated = await updateRequestPayload(
+      authReq.user!.id,
+      req.params.id,
+      req.body?.payload ?? req.body
+    );
+    sendSuccess(res, updated, 'Request updated');
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/requests/:id/approve', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const authReq = req as AuthenticatedRequest;

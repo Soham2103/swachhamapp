@@ -253,6 +253,30 @@ export default function SuperAdminRequestsScreen({ navigation, route }: any) {
                         <Text style={sa.approveText}>Approve</Text>
                       )}
                     </TouchableOpacity>
+                    {/*
+                      EDIT, BESIDE APPROVE, AND ONLY FOR A BUSINESS.
+                      
+                      It opens the Business Information page on this request,
+                      which is the same form the Manager filled in — so a
+                      detail can be corrected while correcting it is still
+                      free. Once approved, the business exists and the
+                      credentials have been emailed.
+
+                      A staff request has a name, an email and a mobile and
+                      no Business Information page to review them on, so it
+                      keeps the two buttons it had.
+                    */}
+                    {r.request_type === 'BUSINESS' ? (
+                      <TouchableOpacity
+                        style={[sa.buttonGhost, sa.flex, working && sa.buttonDisabled]}
+                        onPress={() => navigation.navigate('SuperAdminEditRequest', { requestId: r.id })}
+                        disabled={working}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Edit the details of ${r.subject_name}`}
+                      >
+                        <Text style={sa.buttonGhostText}>Edit</Text>
+                      </TouchableOpacity>
+                    ) : null}
                     <TouchableOpacity
                       style={[sa.reject, working && sa.buttonDisabled]}
                       onPress={() => confirmReject(r)}

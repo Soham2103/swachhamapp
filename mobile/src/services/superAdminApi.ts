@@ -1929,6 +1929,24 @@ const superAdminApi = {
   },
 
   /**
+   * Corrects a PENDING business request's details before it is approved.
+   *
+   * The server re-validates the whole payload exactly as a submission is
+   * validated, so this cannot store anything a Manager could not have sent.
+   * It does NOT approve anything: the request comes back still pending.
+   */
+  updateRequest: async (
+    id: string,
+    payload: Record<string, unknown>
+  ): Promise<CreationRequest> => {
+    const res = await apiClient.patch<ApiResponse<CreationRequest>>(
+      `/api/super-admin/requests/${id}`,
+      { payload }
+    );
+    return res.data.data;
+  },
+
+  /**
    * Approves a request WITH the initial password the Super Admin typed.
    *
    * The password goes out in the body and is never returned: the response

@@ -601,6 +601,77 @@ export async function rejectRequest(
 }
 
 /* ===================================================================
+ * EDIT  (super admin)
+ * =================================================================== */
+
+/**
+ * Corrects the details on a request BEFORE it is approved.
+ *
+ * WHY EDITING HAPPENS HERE RATHER THAN AFTER APPROVAL. Approving creates
+ * the business, the contacts and the login, and emails credentials out. A
+ * detail that is wrong at that moment is wrong on a real account and in a
+ * message somebody has already received; fixing it afterwards means editing
+ * the business AND explaining the mail. The Super Admin reviewing the
+ * request is the last point at which a correction costs nothing.
+ *
+ * PENDING ONLY. A decided request is a record of what was decided, and
+ * rewriting its details afterwards would make the audit trail describe
+ * something that never happened. The guard is the same one `rejectRequest`
+ * uses, and it is repeated in the WHERE clause so two reviewers acting at
+ * once cannot both win.
+ *
+ * BUSINESS ONLY. A staff request carries a name, an email and a mobile, and
+ * has no Business Information page to review them on; nothing asks for one
+ * and inventing a second editor would be a second place for the rules to
+ * live.
+ *
+ * REVALIDATED, NOT TRUSTED. The payload goes through the same
+ * `validateBusinessPayload` a submission does, so an edit cannot put
+ * something into a request that a Manager could not have submitted —
+ * including the GSTIN rule, the contact rules and the coordinates.
+ */
+export async function updateRequestPayload(
+  reviewerId: string,
+  id: string,
+  payload: unknown
+): Promise<CreationRequestRow> {
+  const request = await getRequestById(id);
+
+  if (request.status !== 'PENDING') {
+    throw new AppError(
+      `This request has already been ${request.status.toLowerCase()} and cannot be edited.`,
+      409
+    );
+  }
+  if (request.request_type !== 'BUSINESS') {
+    throw new AppError('Only business requests can be edited.', 400);
+  }
+
+  const validated = validateBusinessPayload(payload);
+
+  /*
+   * The subject columns are kept in step with the payload. They are what
+   * the request LIST shows, so leaving them behind would have the list and
+   * the request itself disagree about who it is for.
+   */
+  const subjectName = validated.establishment_name || validated.legal_name;
+  const subjectEmail = validated.business_head.email;
+
+  await query(
+    `UPDATE creation_requests
+        SET payload = CAST(? AS JSON),
+            subject_name = ?,
+            subject_email = ?,
+            updated_at = NOW()
+      WHERE id = ? AND status = 'PENDING'`,
+    [JSON.stringify(validated), subjectName, subjectEmail, id]
+  );
+
+  logger.info(`[CreationRequest] business request ${id} edited by ${reviewerId}`);
+  return getRequestById(id);
+}
+
+/* ===================================================================
  * APPROVE  (super admin)
  * =================================================================== */
 

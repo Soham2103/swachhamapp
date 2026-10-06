@@ -252,6 +252,7 @@ import SuperAdminGstReportScreen from '../screens/superadmin/SuperAdminGstReport
 import SuperAdminRegisteredUsersScreen from '../screens/superadmin/SuperAdminRegisteredUsersScreen';
 import SuperAdminDailyReportScreen from '../screens/superadmin/SuperAdminDailyReportScreen';
 import SuperAdminEditBusinessScreen from '../screens/superadmin/SuperAdminEditBusinessScreen';
+import SuperAdminEditRequestScreen from '../screens/superadmin/SuperAdminEditRequestScreen';
 /* SuperAdminCreateBusinessScreen and SuperAdminCreateRiderScreen are gone.
    A Super Admin no longer creates a business or a rider: a Manager raises a
    creation request and the Super Admin approves it, which is
@@ -799,6 +800,9 @@ function SuperAdminStack() {
           approvals screen afterwards. */}
       <Stack.Screen name="SuperAdminNewBusiness" component={ManagerNewBusinessScreen} />
       <Stack.Screen name="SuperAdminEditBusiness" component={SuperAdminEditBusinessScreen} />
+      {/* A business REQUEST on the Business Information page, so it can
+          be reviewed and corrected before it is approved. */}
+      <Stack.Screen name="SuperAdminEditRequest" component={SuperAdminEditRequestScreen} />
       {/* Price List: the menu, then one screen per list. */}
       <Stack.Screen name="SuperAdminPriceList" component={SuperAdminPriceListScreen} />
       <Stack.Screen name="SuperAdminCustomerPrices" component={SuperAdminCustomerPricesScreen} />
