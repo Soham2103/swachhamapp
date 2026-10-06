@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, TextInput, ActivityIndicator,
   Image, Alert, StyleSheet,
@@ -11,6 +11,9 @@ import BusinessHeader from '../../components/business/BusinessHeader';
 import chatApi, {
   ChatOrderDraft, ScannedLine, ScanLineConfidence,
 } from '../../services/chatApi';
+import businessOrderApi, {
+  BusinessItem, LaundryServiceType,
+} from '../../services/businessOrderApi';
 import { extractErrorMessage } from '../../services/api';
 
 /**
@@ -78,6 +81,22 @@ const ORDER_TYPES: Array<{ key: 'standard' | 'quick'; label: string; hint: strin
   { key: 'quick', label: 'Express', hint: 'Priority handling', icon: 'flash-outline' },
 ];
 
+/**
+ * What a service is called when the catalogue has not said.
+ *
+ * The names come from the catalogue so the two can never drift; this only
+ * covers the moment before that request lands, and the odd code the
+ * catalogue has no row for.
+ */
+const FALLBACK_SERVICE_LABEL: Record<string, string> = {
+  wash_fold: 'Wash & Fold',
+  wash_iron: 'Wash & Iron',
+  dry_clean: 'Dry Clean',
+};
+
+/** How long to wait after a keystroke before searching the catalogue. */
+const SEARCH_DEBOUNCE_MS = 350;
+
 const CONFIDENCE_META: Record<ScanLineConfidence, { label: string; colour: string }> = {
   matched: { label: 'Read', colour: COLORS.Success },
   quantity_unclear: { label: 'Check quantity', colour: COLORS.Warning },
@@ -123,6 +142,41 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
   const [lines, setLines] = useState<ScannedLine[]>([]);
   const [recognised, setRecognised] = useState('');
   const [placing, setPlacing] = useState(false);
+
+  /*
+   * EDITING A LINE, AND ADDING ONE.
+   *
+   * `editorFor` is the index being edited, 'new' while adding, or null when
+   * the editor is closed — one editor, because editing a misread line and
+   * adding a missing one are the same form with different starting values.
+   *
+   * THE NAME IS A CATALOGUE CHOICE, NOT FREE TEXT. Confirming an order
+   * re-resolves every line by `item_id` against this business's own priced
+   * catalogue, so a typed name that matches nothing would be accepted here
+   * and refused at the end, after the reviewer thought they had fixed it.
+   * The field searches, and a line is only saved once a real item is
+   * chosen.
+   */
+  const [editorFor, setEditorFor] = useState<number | 'new' | null>(null);
+  const [editQuery, setEditQuery] = useState('');
+  const [editQuantity, setEditQuantity] = useState('1');
+  const [editPicked, setEditPicked] = useState<BusinessItem | null>(null);
+  const [editResults, setEditResults] = useState<BusinessItem[]>([]);
+  const [editSearching, setEditSearching] = useState(false);
+
+  /** Service names, from the catalogue, so a new line is labelled like any other. */
+  const [services, setServices] = useState<LaundryServiceType[]>([]);
+  useEffect(() => {
+    businessOrderApi
+      .getLaundryServices()
+      .then((response) => setServices(response.data.serviceTypes || []))
+      .catch(() => { /* the fallback labels cover this */ });
+  }, []);
+
+  const serviceLabel = (code: string) =>
+    services.find((service) => service.code === code)?.name
+      || FALLBACK_SERVICE_LABEL[code]
+      || code;
 
   /* A guest order still needs its room or staff detail; the page cannot
      know it, so it is asked for here rather than guessed. */
@@ -269,6 +323,126 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
     }
   };
 
+  /*
+   * THE CATALOGUE SEARCH, debounced.
+   *
+   * Scoped to the laundry type this order was scanned under, or the picker
+   * would offer Guest items on a Hotel order — and the server would then
+   * refuse them at confirmation, which is the slowest possible place to
+   * find out.
+   */
+  useEffect(() => {
+    if (editorFor === null) return undefined;
+    const term = editQuery.trim();
+    if (term.length < 2) {
+      setEditResults([]);
+      return undefined;
+    }
+    let cancelled = false;
+    setEditSearching(true);
+    const timer = setTimeout(() => {
+      businessOrderApi
+        .searchItems({ search: term, laundryType: laundryType ?? undefined })
+        .then((response) => {
+          // A result from a term the user has already typed past is not an
+          // answer to the question on screen any more.
+          if (!cancelled) setEditResults(response.data ?? []);
+        })
+        .catch(() => { if (!cancelled) setEditResults([]); })
+        .finally(() => { if (!cancelled) setEditSearching(false); });
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [editQuery, editorFor, laundryType]);
+
+  /** Opens the editor on an existing line, pre-filled with what it holds. */
+  const openEditor = (index: number) => {
+    const line = lines[index];
+    setEditorFor(index);
+    setEditQuery(line.item_name || '');
+    setEditQuantity(String(line.quantity));
+    setEditPicked(null);
+    setEditResults([]);
+  };
+
+  /** Opens it empty, to add a line the page did not carry. */
+  const openAdd = () => {
+    setEditorFor('new');
+    setEditQuery('');
+    setEditQuantity('1');
+    setEditPicked(null);
+    setEditResults([]);
+  };
+
+  const closeEditor = () => {
+    setEditorFor(null);
+    setEditQuery('');
+    setEditPicked(null);
+    setEditResults([]);
+  };
+
+  /**
+   * Saves the editor onto the draft.
+   *
+   * A chosen catalogue item settles the id, the name and which services the
+   * item may be given. The service is kept when the new item still offers
+   * it, taken automatically when there is only one it can be, and otherwise
+   * left for the reviewer — which flags the line rather than guessing.
+   */
+  const saveEditor = () => {
+    if (editorFor === null) return;
+
+    const quantity = Number(String(editQuantity).replace(/[^0-9]/g, ''));
+    if (!Number.isFinite(quantity) || quantity < 1) {
+      fail('Enter a quantity of at least 1.');
+      return;
+    }
+
+    const existing = typeof editorFor === 'number' ? lines[editorFor] : null;
+    const item = editPicked;
+
+    // Editing only the quantity of a line that is already resolved is a
+    // legitimate save; adding one without choosing an item is not.
+    if (!item && !existing) {
+      fail('Choose an item from your catalogue.');
+      return;
+    }
+    if (!item && existing && !existing.item_id) {
+      fail('Choose an item from your catalogue for this line.');
+      return;
+    }
+
+    const options = item
+      ? item.service_types.map((code) => ({ code, name: serviceLabel(code) }))
+      : existing!.service_options;
+
+    const keptService =
+      existing?.service_code && options.some((o) => o.code === existing.service_code)
+        ? existing.service_code
+        : options.length === 1 ? options[0].code : null;
+
+    const next: ScannedLine = {
+      item_id: item ? String(item.id) : existing!.item_id,
+      item_name: item ? item.name : existing!.item_name,
+      quantity,
+      service_code: keptService,
+      service_name: keptService ? serviceLabel(keptService) : null,
+      service_options: options,
+      source_text: existing ? existing.source_text : 'Added by hand',
+      page: existing ? existing.page : 0,
+      confidence: keptService ? 'matched' : 'service_unclear',
+      note: keptService ? null : 'Choose a service for this item.',
+      alternatives: [],
+    };
+
+    setLines((current) =>
+      editorFor === 'new'
+        ? [...current, next]
+        : current.map((line, i) => (i === editorFor ? next : line))
+    );
+    closeEditor();
+  };
+
   /* ---- CORRECTING A LINE ---- */
 
   const update = (index: number, patch: Partial<ScannedLine>) => {
@@ -367,6 +541,87 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
   };
 
   /* ---- RENDER ---- */
+
+  /**
+   * THE EDITOR, for one line or for a new one.
+   *
+   * Rendered in place rather than in a modal: the reviewer is comparing the
+   * list against a photograph, and a sheet covering that list to ask which
+   * item this is takes away the thing they are reading it from.
+   */
+  const renderEditor = () => (
+    <View style={styles.editor}>
+      <Text style={styles.editorTitle}>
+        {editorFor === 'new' ? 'Add an item' : 'Edit this item'}
+      </Text>
+
+      <Text style={styles.editorLabel}>Item name</Text>
+      <TextInput
+        style={styles.editorInput}
+        value={editQuery}
+        onChangeText={(text) => { setEditQuery(text); setEditPicked(null); }}
+        placeholder="Start typing, then choose from your catalogue"
+        placeholderTextColor={COLORS.TextSecondary}
+        autoFocus
+        accessibilityLabel="Item name"
+      />
+
+      {/* WHAT WAS CHOSEN, stated plainly. A search box that merely stops
+          showing results leaves it ambiguous whether anything was picked. */}
+      {editPicked ? (
+        <View style={styles.editorPicked}>
+          <Ionicons name="checkmark-circle" size={16} color={COLORS.Success} />
+          <Text style={styles.editorPickedText} numberOfLines={1}>
+            {editPicked.name}
+          </Text>
+        </View>
+      ) : editSearching ? (
+        <Text style={styles.editorHint}>Searching your catalogue…</Text>
+      ) : editQuery.trim().length < 2 ? (
+        <Text style={styles.editorHint}>Type at least two letters to search.</Text>
+      ) : editResults.length === 0 ? (
+        <Text style={styles.editorHint}>
+          Nothing in your catalogue matches that. Try another word.
+        </Text>
+      ) : (
+        <View style={styles.editorResults}>
+          {editResults.slice(0, 6).map((item) => (
+            <TouchableOpacity
+              key={item.id}
+              style={styles.editorResult}
+              onPress={() => { setEditPicked(item); setEditQuery(item.name); }}
+              accessibilityLabel={`Choose ${item.name}`}
+            >
+              <Text style={styles.editorResultName} numberOfLines={1}>{item.name}</Text>
+              <Text style={styles.editorResultMeta} numberOfLines={1}>
+                {item.service_types.map(serviceLabel).join(' · ')}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      )}
+
+      <Text style={[styles.editorLabel, { marginTop: SPACING.sm }]}>Quantity</Text>
+      <TextInput
+        style={styles.editorInput}
+        value={editQuantity}
+        onChangeText={setEditQuantity}
+        keyboardType="number-pad"
+        accessibilityLabel="Quantity"
+      />
+
+      <View style={styles.editorActions}>
+        <TouchableOpacity style={styles.editorCancel} onPress={closeEditor}>
+          <Text style={styles.editorCancelText}>Cancel</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.editorSave} onPress={saveEditor}>
+          <Text style={styles.editorSaveText}>
+            {editorFor === 'new' ? 'Add Item' : 'Save'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
 
   const Choice = ({
     icon, label, hint, selected, onPress,
@@ -560,7 +815,10 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
                   {/* WHAT THE PAGE SAID, always shown, so a reviewer checks
                       against the document rather than against the guess. */}
                   <Text style={styles.source}>
-                    {photos.length > 1 ? `Photo ${line.page} · ` : ''}“{line.source_text}”
+                    {/* A line added by hand came off no photo, so it is not
+                        labelled with one. */}
+                    {photos.length > 1 && line.page >= 1 ? `Photo ${line.page} · ` : ''}
+                    “{line.source_text}”
                   </Text>
                   {line.note ? <Text style={styles.note}>{line.note}</Text> : null}
 
@@ -581,6 +839,15 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
                       }}
                       accessibilityLabel={`Quantity for ${line.item_name}`}
                     />
+                    {/* EDIT, beside Remove: the two things that can be done
+                        to a line the reader got wrong sit together. */}
+                    <TouchableOpacity
+                      style={styles.edit}
+                      onPress={() => openEditor(index)}
+                      accessibilityLabel={`Edit ${line.item_name}`}
+                    >
+                      <Ionicons name="create-outline" size={18} color={COLORS.Primary} />
+                    </TouchableOpacity>
                     <TouchableOpacity
                       style={styles.remove}
                       onPress={() => removeLine(index)}
@@ -589,6 +856,10 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
                       <Ionicons name="trash-outline" size={18} color={COLORS.Error} />
                     </TouchableOpacity>
                   </View>
+
+                  {/* The editor opens INSIDE the card it belongs to, so there
+                      is no doubt which line is being changed. */}
+                  {editorFor === index ? renderEditor() : null}
 
                   {/* An ambiguous line offers what else it could be. */}
                   {line.alternatives.length > 0 ? (
@@ -639,6 +910,24 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
                 </View>
               );
             })}
+
+            {/* ---- ADD AN ITEM THE PAGE DID NOT CARRY ----
+                At the END of the list, where a reader arrives having checked
+                every line and noticed what is missing. A handwritten sheet
+                routinely has a row the reader could not make out at all. */}
+            {editorFor === 'new' ? (
+              renderEditor()
+            ) : (
+              <TouchableOpacity
+                style={styles.addItem}
+                onPress={openAdd}
+                accessibilityRole="button"
+                accessibilityLabel="Add an item to this order"
+              >
+                <Ionicons name="add-circle-outline" size={20} color={COLORS.Primary} />
+                <Text style={styles.addItemText}>ADD ITEM</Text>
+              </TouchableOpacity>
+            )}
 
             {/* A guest order needs to say who for. */}
             {laundryType === 'guest' ? (
@@ -866,6 +1155,83 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily, fontWeight: '700',
   },
   remove: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  edit: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+
+  addItem: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 8, minHeight: 48, marginTop: SPACING.xs,
+    borderRadius: BORDER_RADIUS.md,
+    borderWidth: 1.5, borderStyle: 'dashed', borderColor: COLORS.Primary,
+    backgroundColor: COLORS.Surface,
+  },
+  addItemText: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '800', letterSpacing: 0.5, color: COLORS.Primary,
+  },
+
+  editor: {
+    marginTop: SPACING.sm, padding: SPACING.sm, gap: 4,
+    borderRadius: BORDER_RADIUS.md,
+    borderWidth: 1.5, borderColor: COLORS.Primary,
+    backgroundColor: COLORS.Background,
+  },
+  editorTitle: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '800', color: COLORS.Primary, marginBottom: 2,
+  },
+  editorLabel: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.xs,
+    color: COLORS.TextSecondary,
+  },
+  editorInput: {
+    minHeight: 44, paddingHorizontal: SPACING.sm,
+    borderWidth: 1, borderColor: COLORS.Border, borderRadius: BORDER_RADIUS.sm,
+    backgroundColor: COLORS.Surface, color: COLORS.TextPrimary,
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+  },
+  editorHint: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.xs,
+    color: COLORS.TextSecondary, paddingVertical: 4,
+  },
+  editorPicked: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
+  editorPickedText: {
+    flex: 1,
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.xs,
+    fontWeight: '700', color: COLORS.Success,
+  },
+  editorResults: {
+    borderRadius: BORDER_RADIUS.sm, borderWidth: 1, borderColor: COLORS.Border,
+    backgroundColor: COLORS.Surface, overflow: 'hidden',
+  },
+  editorResult: {
+    paddingHorizontal: SPACING.sm, paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: COLORS.Border,
+  },
+  editorResultName: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '600', color: COLORS.TextPrimary,
+  },
+  editorResultMeta: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: 11, color: COLORS.TextSecondary,
+  },
+  editorActions: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.sm },
+  editorCancel: {
+    flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center',
+    borderRadius: BORDER_RADIUS.sm, borderWidth: 1.5, borderColor: COLORS.Border,
+    backgroundColor: COLORS.Surface,
+  },
+  editorCancelText: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '700', color: COLORS.TextSecondary,
+  },
+  editorSave: {
+    flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center',
+    borderRadius: BORDER_RADIUS.sm, backgroundColor: COLORS.Primary,
+  },
+  editorSaveText: {
+    fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '800', color: COLORS.Surface,
+  },
 
   optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   option: {

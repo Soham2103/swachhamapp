@@ -485,6 +485,13 @@ const realBusinessOrderApi = {
     search?: string;
     categoryId?: string;
     serviceType?: string;
+    /**
+     * Which catalogue to search: this business's Hotel prices or its Guest
+     * ones. Omitted, the server falls back to the cart's laundry type —
+     * which is right while ordering, and wrong for a caller that has its
+     * own (the scan review screen, whose type was chosen before the photo).
+     */
+    laundryType?: string;
   }): Promise<ApiResponse<BusinessItem[]>> => {
     const response = await apiClient.get<ApiResponse<BusinessItem[]>>('/api/businesses/items', { params });
     return response.data;
