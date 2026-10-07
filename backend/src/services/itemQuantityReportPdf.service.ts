@@ -776,18 +776,19 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
     /*
      * THE DEFECTIVE NOTE, only where there is one.
      *
-     * The grid counts BILLABLE pieces, which is what the invoice charges for.
-     * When a Sorter took pieces off as damaged, the collected count and this
-     * sheet disagree by exactly that much — so it is stated rather than left
-     * for the hotel to find.
+     * The grid counts BILLED pieces, which is what the invoice charges for —
+     * the pieces collected, damaged ones included. The Sorter's finding is
+     * still stated, because a hotel should read it here rather than discover
+     * it elsewhere, but it is a note on the count and no longer a deduction
+     * from it.
      */
     const defectiveTotal = report.rows.reduce((sum, row) => sum + row.defective_total, 0);
     if (defectiveTotal > 0) {
       const orderedTotal = report.rows.reduce((sum, row) => sum + row.ordered_total, 0);
       doc.fillColor(THEME.MUTED).font('Helvetica').fontSize(8)
         .text(
-          `${orderedTotal} piece(s) collected, ${defectiveTotal} found defective and not billed, ` +
-            `${report.grand_total} billable.`,
+          `${orderedTotal} piece(s) collected, of which ${defectiveTotal} `
+            + `found defective; all ${report.grand_total} are billed.`,
           left, y, { width }
         );
       y = doc.y + 6;

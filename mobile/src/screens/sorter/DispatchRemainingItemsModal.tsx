@@ -88,7 +88,7 @@ export default function DispatchRemainingItemsModal({
             </TouchableOpacity>
             <View style={{ flex: 1 }}>
               <Text style={styles.title}>Dispatch Remaining Items</Text>
-              <Text style={styles.subtitle}>Order #{orderNumber}</Text>
+              <Text style={styles.subtitle}>Order {orderNumber}</Text>
             </View>
           </View>
 

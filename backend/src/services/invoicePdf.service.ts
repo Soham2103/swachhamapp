@@ -340,15 +340,19 @@ export function renderInvoicePdf(invoice: GstInvoice): Promise<Buffer> {
         hasDuplicateName && line.service ? `${line.description} (${line.service})` : line.description;
 
       /*
-       * THE DEFECTIVE ADJUSTMENT, WHERE IT FITS.
+       * WHAT THE SORTER FOUND, WHERE IT FITS.
        *
        * The Quantity column shows what is BILLED, which is the figure the
-       * amount is derived from and must stay that. A line billing 8 of 10
-       * pieces would otherwise invite the obvious query with nothing on the
-       * document to answer it, so the movement is stated under the item name
-       * instead -- the description column already wraps, and the row height
-       * below is measured from this string, so the row grows to fit rather
-       * than overlapping the next one. No column is added, resized or moved.
+       * amount is derived from and must stay that. Defective pieces are now
+       * billed with the rest, so this line no longer explains a deduction —
+       * it reports the finding, which a hotel should still read on the
+       * invoice rather than discover elsewhere, and says plainly that those
+       * pieces are included in the charge.
+       *
+       * Stated under the item name: the description column already wraps,
+       * and the row height below is measured from this string, so the row
+       * grows to fit rather than overlapping the next one. No column is
+       * added, resized or moved.
        *
        * Only when something WAS defective: an ordinary line renders exactly
        * as it always has.
@@ -356,7 +360,7 @@ export function renderInvoicePdf(invoice: GstInvoice): Promise<Buffer> {
       return line.defective_quantity > 0
         ? `${named}
 ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
-            `${line.quantity} billable`
+            `all ${line.quantity} billed`
         : named;
     });
 

@@ -43,10 +43,15 @@ import { stateKey } from './gstReport.service';
  * decides which day an order near midnight belongs to. Two documents covering
  * "the same period" have to mean the same thing by it.
  *
- * QUANTITY IS THE BILLABLE QUANTITY — `order_items.quantity`, the figure the
- * invoice charges for, after any defective pieces were taken off. The pieces
- * originally collected are carried alongside it so a discrepancy against the
- * hotel's own count has an explanation on the page rather than a query.
+ * QUANTITY IS THE BILLABLE QUANTITY — `order_items.quantity` WITH THE
+ * DEFECTIVE PIECES ADDED BACK, which is exactly what the invoice now charges
+ * for. A damaged piece was still collected, sorted and handled, so it is
+ * billed; the Sorter's finding is reported at the foot of the sheet rather
+ * than deducted from it.
+ *
+ * This sheet goes out WITH the invoice, so it has to bill the same pieces the
+ * invoice does — the expression above is the one `gstInvoice.service` uses,
+ * for that reason.
  */
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
@@ -58,9 +63,9 @@ export interface ItemQuantityRow {
   by_date: Record<string, number>;
   /** The row's total across every date in the report. */
   total: number;
-  /** Pieces collected before any defective adjustment. Equals `total` normally. */
+  /** Pieces collected before any defective adjustment. Equals `total`. */
   ordered_total: number;
-  /** Pieces found defective and therefore not billed. 0 on most rows. */
+  /** Pieces the Sorter found defective. Billed all the same; 0 on most rows. */
   defective_total: number;
 
   /**
@@ -229,14 +234,21 @@ export async function buildItemQuantityReport(
   const rowsResult = await query<any>(
     `SELECT oi.service_name AS item_name,
             DATE_FORMAT(DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)), '%Y-%m-%d') AS order_date,
-            SUM(oi.quantity) AS quantity,
+            -- THE BILLED COUNT: the line's quantity with the defective
+            -- pieces added back, which is exactly what the invoice charges.
+            -- Deliberately not original_quantity -- that column can exceed
+            -- what was collected for reasons unrelated to damage; see the
+            -- note in gstInvoice.service.
+            SUM(oi.quantity + COALESCE(oi.defective_quantity, 0)) AS quantity,
             SUM(COALESCE(oi.original_quantity, oi.quantity)) AS ordered_quantity,
             SUM(COALESCE(oi.defective_quantity, 0)) AS defective_quantity,
             -- The money this item accounts for on this day, from the SNAPSHOT
             -- price the order was placed at. Multiplied per row before it is
             -- summed, so an item whose price changed mid-period still totals
-            -- correctly instead of being averaged first.
-            SUM(oi.quantity * COALESCE(oi.unit_price, 0)) AS amount
+            -- correctly instead of being averaged first. On the SAME quantity
+            -- the invoice bills, or the two documents would disagree.
+            SUM((oi.quantity + COALESCE(oi.defective_quantity, 0)) * COALESCE(oi.unit_price, 0))
+              AS amount
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        JOIN business_users bu ON bu.id = o.business_user_id

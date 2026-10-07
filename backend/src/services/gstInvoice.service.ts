@@ -62,18 +62,36 @@ export interface InvoiceLine {
   service: string | null;
   /** "Hotel Laundry" / "Guest Laundry" — the rate the line was billed at. */
   laundry_type: string | null;
-  /** The BILLABLE quantity — what this line is charged for. */
+  /**
+   * The BILLABLE quantity — what this line is charged for.
+   *
+   * `order_items.quantity` WITH THE DEFECTIVE PIECES ADDED BACK. A damaged
+   * piece was still collected, sorted and handled, so it is billed: the
+   * invoice charges for what came in, and the Sorter's finding is a note on
+   * the document rather than a deduction from it.
+   *
+   * NOT `original_quantity`. That column is the ordered or door-agreed count
+   * and can exceed what was actually collected for reasons unrelated to
+   * damage, so billing it would charge for pieces that never arrived.
+   *
+   * `order_items.quantity` alone is not it either: that column keeps its own
+   * meaning for every other reader (the order's totals, the confirmation
+   * PDF, the weights), and only the invoice adds the defective pieces back.
+   */
   quantity: number;
   /**
-   * The pieces ORDERED, before any defective adjustment.
+   * The pieces ORDERED, before any adjustment.
    *
-   * Equal to `quantity` unless a Sorter found damaged pieces on one of the
-   * orders behind this line. Carried so the invoice can show the adjustment
-   * rather than only its result — a line that silently bills 8 of 10 invites
-   * exactly the query this field answers.
+   * Kept for the note the document prints beside a line that had damage; it
+   * is NOT what the line is billed on — see `quantity`.
    */
   ordered_quantity: number;
-  /** Pieces found defective and therefore NOT billed. 0 on most lines. */
+  /**
+   * Pieces the Sorter found defective. 0 on most lines.
+   *
+   * BILLED ALL THE SAME — see `quantity`. Carried so the document can say
+   * what was found rather than leaving a hotel to discover it elsewhere.
+   */
   defective_quantity: number;
   unit: string;
   /** Price per unit, exclusive of tax — the "Price/ unit" column. */
@@ -1352,11 +1370,24 @@ export async function buildInvoice(
             ) AS service,
             oi.unit,
             COALESCE(oi.unit_price, 0) AS rate,
-            SUM(oi.quantity) AS quantity,
-            -- The ordered and defective pieces behind this line, so the
-            -- invoice can show WHY it bills fewer than were collected.
-            -- COALESCE for lines written before migration 033, where the
-            -- current quantity IS the original and nothing was defective.
+            -- WHAT THE ORDER ROWS PRICED THEMSELVES ON: the quantity after
+            -- the Sorter's deduction. Not billed any more (see
+            -- billed_quantity below), but read so the reconciliation check
+            -- in the mapper can compare total_price against the quantity it
+            -- was actually computed from rather than reporting every
+            -- adjusted line as a mismatch.
+            SUM(oi.quantity) AS stored_quantity,
+            -- THE BILLED FIGURE: what is on the line PLUS the pieces the
+            -- Sorter took off as defective, which are now charged for.
+            --
+            -- Deliberately NOT original_quantity. That column is the ordered
+            -- or door-agreed count and can sit ABOVE the collected figure for
+            -- reasons that have nothing to do with damage -- a line reading
+            -- 38 of 48 with no defect recorded exists in live data -- so
+            -- billing it would charge for pieces that were never collected.
+            -- Adding back exactly the defective count bills exactly what this
+            -- change was asked to bill and nothing else.
+            SUM(oi.quantity + COALESCE(oi.defective_quantity, 0)) AS billed_quantity,
             SUM(COALESCE(oi.original_quantity, oi.quantity)) AS ordered_quantity,
             SUM(COALESCE(oi.defective_quantity, 0)) AS defective_quantity,
             -- The charge the order rows RECORDED, carried for reconciliation
@@ -1379,7 +1410,13 @@ export async function buildInvoice(
   const gstRate = Number(config.GST_RATE_PERCENT) || 0;
 
   const lines: InvoiceLine[] = linesResult.rows.map((row: any) => {
-    const quantity = Number(row.quantity || 0);
+    /*
+     * WHAT IS BILLED: the line's quantity with the defective pieces added
+     * back. They were collected, sorted and handled, so they are charged
+     * for; the Sorter's count is reported on the invoice rather than
+     * deducted from it.
+     */
+    const quantity = Number(row.billed_quantity || 0);
     const rate = money(row.rate);
 
     /*
@@ -1402,10 +1439,22 @@ export async function buildInvoice(
      * add up.
      */
     const recordedAmount = money(row.recorded_amount);
-    if (Math.abs(recordedAmount - amount) >= 0.01) {
+    /*
+     * COMPARED AGAINST WHAT THE ORDER ROWS WERE PRICED ON, not against the
+     * billed figure. `total_price` is `unit_price x order_items.quantity`,
+     * and that quantity has the defective pieces taken out of it — so now
+     * that the invoice bills the ordered count, every defect-adjusted line
+     * would be reported as a mismatch if this still compared with `amount`.
+     * The check exists to catch a line whose stored price disagrees with its
+     * own two columns, and this keeps it catching exactly that.
+     */
+    const storedQuantity = Number(row.stored_quantity || 0);
+    const expectedRecorded = money(storedQuantity * rate);
+    if (Math.abs(recordedAmount - expectedRecorded) >= 0.01) {
       logger.warn(
-        `[Invoice] line "${row.description}" bills ${amount} (${quantity} x ${rate}) but ` +
-          `order_items.total_price records ${recordedAmount}; the invoice uses the billed figure.`
+        `[Invoice] line "${row.description}" has order_items.total_price ${recordedAmount} where ` +
+          `${storedQuantity} x ${rate} = ${expectedRecorded}; the invoice bills ${amount} ` +
+          `(${quantity} x ${rate}) from the ordered quantity.`
       );
     }
 

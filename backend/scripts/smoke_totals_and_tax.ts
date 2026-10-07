@@ -205,14 +205,57 @@ async function orderSummary() {
     String(inv.business_id), inv.pf, inv.pt, inv.laundry_type || null, undefined, false
   ).catch(() => null);
   if (built) {
-    check('the summary also matches what the invoice builder produces',
-      near(report.tax.grand_total, built.totals.grand_total),
-      `${report.tax.grand_total} vs ${built.totals.grand_total}`);
-    check('and the two documents round to the same whole rupee',
-      inrWhole(report.tax.grand_total) === inrWhole(built.totals.grand_total),
-      inrWhole(built.totals.grand_total));
+    /*
+     * A FRESH BUILD MAY EXCEED THE STORED INVOICE, BY EXACTLY ONE THING.
+     *
+     * Defective pieces are billed now and were not when this invoice was
+     * issued, so rebuilding its period legitimately comes out higher. The
+     * difference must be the defective pieces and NOTHING else — which is
+     * the real assertion, and the one that would have caught billing
+     * `original_quantity` (that charged for 10 uncollected pieces on a line
+     * with no defect recorded at all).
+     */
+    const defectValue = built.lines.reduce(
+      (sum: number, line: any) => sum + line.defective_quantity * line.rate, 0
+    );
+    const expected = money(Number(inv.total_amount) + defectValue * (1 + built.totals.gst_rate / 100));
+    check('a rebuild exceeds the issued invoice by exactly the defective pieces',
+      near(built.totals.grand_total, expected),
+      `${inv.total_amount} + ${money(defectValue)} ex-tax = ${built.totals.grand_total}`);
+
+    check('the summary still reports what was ISSUED, not the rebuild',
+      near(report.tax.grand_total, Number(inv.total_amount)),
+      'an issued invoice is history and is not restated');
   } else {
     console.log('  SKIP  the invoice builder could not rebuild that period');
+  }
+
+  /* ---- REQUIREMENT 2, ON ITS OWN TERMS ---- */
+  if (built) {
+    /*
+     * Never MORE than was ordered, and never less than the damage found.
+     * Stated against `ordered_quantity` as a ceiling only — it is not what
+     * the line is billed on, precisely because it can sit above what was
+     * collected (the 38-of-48 line in live data).
+     */
+    check('no line bills more pieces than were ordered',
+      built.lines.every((l: any) => l.quantity <= l.ordered_quantity),
+      `${built.lines.length} line(s)`);
+    check('and every line bills at least the pieces found defective',
+      built.lines.every((l: any) => l.quantity >= l.defective_quantity));
+
+    const bySum = money(built.lines.reduce((s: number, l: any) => s + l.quantity * l.rate, 0));
+    check('and the subtotal is that quantity times the rate',
+      near(bySum, built.totals.subtotal), `${bySum} vs ${built.totals.subtotal}`);
+
+    const defective = built.lines.filter((l: any) => l.defective_quantity > 0);
+    if (defective.length > 0) {
+      check('a line with damage bills the damaged pieces too',
+        defective.every((l: any) => l.amount === money(l.quantity * l.rate)),
+        `${defective.length} line(s) with damage`);
+    } else {
+      console.log('  SKIP  no line in this period had defective pieces');
+    }
   }
 
   const pdf = await renderItemQuantityReportPdf(report);

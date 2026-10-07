@@ -224,7 +224,10 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
     return (
       <View style={styles.orderCard}>
         <View style={styles.orderTop}>
-          <Text style={styles.orderNumber}>#{item.order_number}</Text>
+          {/* NO "#" PREFIX. Every order number already carries one of its
+              own -- SWH#07102026000012 -- so the prefix rendered "##". The
+              number itself is untouched. */}
+          <Text style={styles.orderNumber}>{item.order_number}</Text>
           {meta ? (
             <View style={[styles.statusPill, { backgroundColor: meta.color }]}>
               <Text style={styles.statusText}>{meta.label}</Text>

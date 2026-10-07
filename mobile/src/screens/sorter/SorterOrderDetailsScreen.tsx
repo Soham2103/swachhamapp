@@ -142,6 +142,68 @@ function sockedTotalOf(record: PendingItemRecord | undefined): number | null {
 }
 
 /**
+ * WHAT WAS SOAKED, FOR THE MARK AS READY CARD.
+ *
+ * The Sorter is about to say an order is finished, and soaked pieces are the
+ * ones most likely still to be drying — so the card that asks the question
+ * states what was soaked rather than leaving the Sorter to remember it or go
+ * back for the Socked Details document.
+ *
+ * READ FROM WHAT WAS SAVED, never from the boxes on screen: the same source
+ * the Socked Details PDF uses, so the two cannot disagree. A line with no
+ * count saved contributes nothing — "nobody counted" is not "none soaked",
+ * and inventing a zero here would be asserting the second.
+ *
+ * Returns null when nothing on the order was soaked, and the card then reads
+ * exactly as it did before.
+ */
+function soakedSummaryOf(
+  items: Array<{ id: string; item_name: string }>,
+  pending: PendingItemRecord[] | undefined
+): string | null {
+  const saved = new Map((pending ?? []).map((r) => [r.order_item_id, r]));
+
+  const lines: string[] = [];
+  let total = 0;
+  let white = 0;
+  let colour = 0;
+
+  for (const item of items) {
+    const record = saved.get(item.id);
+    const count = sockedTotalOf(record);
+    if (!count || count <= 0) continue;
+
+    total += count;
+    white += record?.white_socked || 0;
+    colour += record?.color_socked || 0;
+
+    /*
+     * The split in brackets only when it is actually recorded. A row counted
+     * before migration 061 has the total and no split, and printing
+     * "(0 white, 0 colour)" beside it would contradict the total it sits on.
+     */
+    const hasSplit = record?.white_socked !== null || record?.color_socked !== null;
+    lines.push(
+      hasSplit
+        ? `• ${item.item_name}: ${count} (${record?.color_socked ?? 0} colour, `
+            + `${record?.white_socked ?? 0} white)`
+        : `• ${item.item_name}: ${count}`
+    );
+  }
+
+  if (total === 0) return null;
+
+  // The list, then the order's own total. Long orders are capped so the card
+  // stays readable on a phone; the total still counts every line.
+  const MAX = 6;
+  const shown = lines.slice(0, MAX);
+  if (lines.length > MAX) shown.push(`• and ${lines.length - MAX} more item(s)`);
+
+  return `Soaked items — ${total} piece(s): ${colour} colour, ${white} white\n`
+    + shown.join('\n');
+}
+
+/**
  * A saved record as its line's boxes show it.
  *
  * NULL BECOMES AN EMPTY BOX, never "0". The line has no count recorded, and
@@ -837,7 +899,9 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
       const { uri, fileName } = await generateSockedDetailsPdf({
         order_number: order.order_number,
         business_name: order.customer_name,
-        rows: order.items.map((item) => ({
+        rows: order.items.map((item) => {
+          const counted = saved.get(item.id);
+          return {
           item_name: item.item_name,
           /*
            * THE SOCKED FIGURE, FROM THE COLUMNS THAT ARE ACTUALLY WRITTEN.
@@ -854,8 +918,17 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
            * line with no counts at all still prints "—" rather than a zero
            * nobody counted.
            */
-          socked_quantity: sockedTotalOf(saved.get(item.id)),
-        })),
+          socked_quantity: sockedTotalOf(counted),
+          /*
+           * The two sides behind that total, each straight off the saved row
+           * so the columns add up to the figure beside them. Undefined (no
+           * saved row at all) becomes null, which the document prints as a
+           * dash rather than a count of none.
+           */
+          color_socked: counted ? counted.color_socked : null,
+          white_socked: counted ? counted.white_socked : null,
+          };
+        }),
       });
 
       const outcome = await openPdfInDeviceViewer(uri, fileName);
@@ -888,9 +961,18 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
      * deliberate tap, and neither is the default.
      */
     if (action.target === 'ready') {
+      /*
+       * WHAT WAS SOAKED, ON THE CARD THAT ASKS. Stated above the question
+       * because soaked pieces are the likeliest reason the answer is "yes",
+       * and the Sorter should not have to leave this card to find out.
+       * Omitted entirely when nothing was soaked.
+       */
+      const soaked = soakedSummaryOf(order.items, order.pending_items);
       Alert.alert(
         'Pending items',
-        `Order #${order.order_number}\n\nAre there any pending items in this order?`,
+        `Order ${order.order_number}\n\n`
+          + (soaked ? `${soaked}\n\n` : '')
+          + 'Are there any pending items in this order?',
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'YES, PENDING ITEMS', onPress: () => setPendingPrompt(true) },
@@ -924,7 +1006,7 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
     if (action.target === 'accepted') {
       Alert.alert(
         'Batch processing',
-        `Order #${order.order_number}\n\nDo you want to perform batch processing for this order?`,
+        `Order ${order.order_number}\n\nDo you want to perform batch processing for this order?`,
         [
           { text: 'Cancel', style: 'cancel' },
           {
@@ -947,7 +1029,7 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
 
     Alert.alert(
       action.label === 'ACCEPT ORDER' ? 'Accept order' : 'Confirm',
-      `Order #${order.order_number}\n\nSet this order to "${action.target}"?`,
+      `Order ${order.order_number}\n\nSet this order to "${action.target}"?`,
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Confirm', onPress: () => advance(action.target) },
@@ -978,6 +1060,35 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
    * what is shown is what the server actually did -- never a half-applied
    * list held only in this component.
    */
+  /*
+   * ASKED BEFORE IT HAPPENS.
+   *
+   * Dispatching is the step that releases held pieces to the customer, and
+   * on the shop floor it is hard to walk back — the same reason every other
+   * forward action on this screen is confirmed. The items and quantities
+   * about to go are NAMED in the question, so the Sorter is confirming what
+   * they actually ticked rather than a count of ticks.
+   */
+  const confirmRelease = (orderItemIds: string[]) => {
+    if (busyRef.current || orderItemIds.length === 0 || !order) return;
+
+    const chosen = order.items.filter((item) => orderItemIds.includes(item.id));
+    const listed = chosen
+      .map((item) => `• ${item.item_name} — ${item.pending_quantity}`)
+      .join('\n');
+    const pieces = chosen.reduce((sum, item) => sum + (item.pending_quantity || 0), 0);
+
+    Alert.alert(
+      'Dispatch remaining items',
+      `Order ${order.order_number}\n\n${listed}\n\n`
+        + `Dispatch ${pieces} piece(s) from ${chosen.length} item(s)?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'DISPATCH', onPress: () => releaseItems(orderItemIds) },
+      ]
+    );
+  };
+
   const releaseItems = async (orderItemIds: string[]) => {
     if (busyRef.current || orderItemIds.length === 0) return;
     busyRef.current = true;
@@ -1036,7 +1147,7 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
       setIsUpdating(true);
       setError('');
       const response = await sorterApi.updateStatus(String(orderId), target);
-      Alert.alert('Status updated', `Order #${response.data.order_number} is now ${target}.`);
+      Alert.alert('Status updated', `Order ${response.data.order_number} is now ${target}.`);
       await load();
       onSuccess?.();
     } catch (err: any) {
@@ -1208,7 +1319,9 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
 
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.headlineRow}>
-          <Text style={styles.orderNumber}>#{order.order_number}</Text>
+          {/* No "#" prefix: the number already carries one. See
+              SorterRequestsScreen. */}
+          <Text style={styles.orderNumber}>{order.order_number}</Text>
           {meta ? (
             <View style={[styles.statusPill, { backgroundColor: meta.color }]}>
               <Text style={styles.statusText}>{meta.label}</Text>
@@ -1567,6 +1680,32 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
                 <Text style={styles.totalValue}>
                   {order.delivery_quantity} out for delivery · {order.pending_quantity} pending
                 </Text>
+              </View>
+
+              {/*
+                * WHICH ITEMS ARE PENDING, not just how many pieces.
+                *
+                * The line above gives a total; a Sorter looking at "9 pending"
+                * could not tell whether that was one item or four without
+                * opening the dispatch sheet. The held lines are named here,
+                * with the quantity still held against each, so the card
+                * answers the question it raises.
+                *
+                * Derived from the server's own per-line figure — the same
+                * `pending_quantity` the dispatch sheet filters on — so the
+                * list and the sheet can never show a different set.
+                */}
+              <View style={styles.pendingList}>
+                {order.items
+                  .filter((item) => item.pending_quantity > 0)
+                  .map((item) => (
+                    <View key={item.id} style={styles.pendingRow}>
+                      <Text style={styles.pendingName} numberOfLines={2}>
+                        {item.item_name}
+                      </Text>
+                      <Text style={styles.pendingQty}>{item.pending_quantity}</Text>
+                    </View>
+                  ))}
               </View>
 
               {/*
@@ -2032,7 +2171,9 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
         orderNumber={order.order_number}
         items={order.items}
         busy={isReleasingItems}
-        onDispatch={releaseItems}
+        /* Confirmed first — see `confirmRelease`. The existing dispatch
+           flow runs unchanged once the Sorter says yes. */
+        onDispatch={confirmRelease}
         onClose={() => setDispatchRemainingOpen(false)}
       />
     </SafeAreaView>
@@ -2343,6 +2484,29 @@ const styles = StyleSheet.create({
     color: COLORS.Primary,
   },
   /* Sits under the pending count it acts on, in the screen's primary. */
+  /* The held lines, listed under the Pieces total they add up to. Indented
+     from the totals above so it reads as a breakdown of that line rather
+     than as another total. */
+  pendingList: { marginTop: SPACING.xs, paddingLeft: SPACING.sm },
+  pendingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+    paddingVertical: 3,
+  },
+  pendingName: {
+    flex: 1,
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.sm,
+    color: COLORS.TextSecondary,
+  },
+  pendingQty: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.sm,
+    fontWeight: '700',
+    color: COLORS.TextPrimary,
+  },
   dispatchRemainingBtn: {
     flexDirection: 'row',
     alignItems: 'center',

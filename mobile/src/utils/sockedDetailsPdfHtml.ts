@@ -20,6 +20,20 @@ export interface SockedDetailRow {
   item_name: string;
   /** As saved against the line. null is "not counted", and prints as such. */
   socked_quantity: number | null;
+  /**
+   * THE SPLIT BEHIND THE TOTAL: soaked colour pieces and soaked white pieces,
+   * straight off `pending_item.color_socked` and `pending_item.white_socked`.
+   *
+   * Each is null when that side was never counted, and prints as a dash
+   * rather than a zero — "counted, and there were none" is a different fact
+   * from "nobody counted", the distinction this document has always kept.
+   *
+   * A row counted BEFORE migration 061 holds only the old combined
+   * `socked_cloth_count`: its total prints, and both of these print a dash,
+   * because the split genuinely is not recorded for that row.
+   */
+  color_socked: number | null;
+  white_socked: number | null;
 }
 
 export interface SockedDetailsDocument {
@@ -86,9 +100,15 @@ const DOC_OPEN = `<!DOCTYPE html><html><head><meta charset="utf-8" />
        letter-spacing: .5px; padding: 8px; border-bottom: 2px solid #D8E6DD; }
   td { padding: 8px; border-bottom: 1px solid #EDF2EF; vertical-align: top; font-size: 12px; }
   .num { text-align: right; white-space: nowrap; }
+  /* Widths re-proportioned for the two added columns. The room comes out of
+     the ITEM column, which is the one meant to wrap; the order column keeps
+     its 26% because .wrap breaks anywhere and a narrower one split an order
+     number across two lines. The three numeric columns need only enough for
+     a count and their heading. */
   .col-order { width: 26%; }
-  .col-item { width: 54%; }
-  .col-qty { width: 20%; }
+  .col-item { width: 34%; }
+  .col-split { width: 13%; }
+  .col-qty { width: 14%; }
   .qty { font-weight: 700; color: #1B4332; }
   /* A line nobody has counted yet says so, rather than showing a zero that
      would read as a count of none. */
@@ -116,12 +136,24 @@ export function buildSockedDetailsPdfHtml(
 ) {
   const { date, time } = printedAt();
 
+  /*
+   * One soaked figure in its own column. A dash for a side that was never
+   * counted, for the same reason the total column says "Not counted" rather
+   * than printing 0 — see `SockedDetailRow`.
+   */
+  const splitCell = (value: number | null) =>
+    value === null
+      ? '<td class="num"><span class="uncounted">—</span></td>'
+      : `<td class="num"><span class="qty">${escapeHtml(value)}</span></td>`;
+
   const rows = data.rows
     .map(
       (row) => `
     <tr>
       <td class="wrap">${escapeHtml(data.order_number)}</td>
       <td class="wrap">${escapeHtml(row.item_name)}</td>
+      ${splitCell(row.color_socked)}
+      ${splitCell(row.white_socked)}
       <td class="num">${
         row.socked_quantity === null
           ? '<span class="uncounted">Not counted</span>'
@@ -138,6 +170,8 @@ export function buildSockedDetailsPdfHtml(
       <tr>
         <th class="col-order">Order Number</th>
         <th class="col-item">Item Name</th>
+        <th class="col-split num">Colour</th>
+        <th class="col-split num">White</th>
         <th class="col-qty num">Socked Quantity</th>
       </tr>
     </thead>

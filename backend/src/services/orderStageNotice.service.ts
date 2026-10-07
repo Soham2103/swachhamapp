@@ -106,14 +106,28 @@ export const STAGE_NOTICES: Record<string, StageNotice> = {
  * NEVER AWAITED BY ITS CALLERS and never throws: the step has already
  * happened and been committed by the time this runs.
  */
-export function notifyOrderStage(orderId: string, status: string): void {
+export function notifyOrderStage(orderId: string, status: string, detail?: string): void {
   const notice = STAGE_NOTICES[String(status ?? '')];
   if (!notice) return;
+
+  /*
+   * `detail` NAMES WHAT THE STAGE LEAVES UNSAID.
+   *
+   * The notices above are written for every order, so they can only speak in
+   * generalities — "the rest are still being worked on" tells a hotel that
+   * something is held but not WHICH something, which is the first thing they
+   * ask. A caller that knows the particulars passes them here and they are
+   * appended to the body; a caller that does not changes nothing.
+   *
+   * APPENDED, NOT SUBSTITUTED: the wording every other order gets is still
+   * the wording this one gets, with the specifics after it.
+   */
+  const body = detail ? `${notice.body} ${detail}` : notice.body;
 
   void notifyOrderPartyOnce(String(orderId), `stage:${status}`, {
     type: notice.type,
     title: notice.title,
-    body: notice.body,
+    body,
     data: { orderStatus: String(status) },
   }).catch((error) => {
     logger.warn(

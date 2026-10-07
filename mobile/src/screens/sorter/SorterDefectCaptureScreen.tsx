@@ -216,7 +216,7 @@ export default function SorterDefectCaptureScreen({ route, navigation }: any) {
           <Ionicons name="camera-outline" size={56} color={COLORS.TextSecondary} />
           <Text style={styles.permissionTitle}>Camera access needed</Text>
           <Text style={styles.permissionText}>
-            The camera is used only to photograph the damaged piece for order #{orderNumber}.
+            The camera is used only to photograph the damaged piece for order {orderNumber}.
           </Text>
 
           {permission.canAskAgain ? (
@@ -250,7 +250,7 @@ export default function SorterDefectCaptureScreen({ route, navigation }: any) {
           <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing="back" />
           <View style={styles.cameraHint}>
             <Text style={styles.cameraHintText}>
-              Frame the damaged piece for order #{orderNumber}
+              Frame the damaged piece for order {orderNumber}
             </Text>
           </View>
         </View>
@@ -295,7 +295,7 @@ export default function SorterDefectCaptureScreen({ route, navigation }: any) {
         {hasItemContext ? (
           <View style={styles.detailsBlock}>
             <Text style={styles.sectionLabel}>DEFECTIVE PIECE DETAILS</Text>
-            <DetailRow label="Order ID" value={`#${orderNumber}`} />
+            <DetailRow label="Order ID" value={orderNumber} />
             <DetailRow label="Item" value={itemName || '—'} />
             <DetailRow label="Service Type" value={serviceType || '—'} />
             <DetailRow
@@ -322,7 +322,7 @@ export default function SorterDefectCaptureScreen({ route, navigation }: any) {
           <View style={styles.resultBlock}>
             <View style={styles.resultRow}>
               <Ionicons name="checkmark-circle" size={22} color={COLORS.Success} />
-              <Text style={styles.resultText}>Photo saved against order #{orderNumber}</Text>
+              <Text style={styles.resultText}>Photo saved against order {orderNumber}</Text>
             </View>
 
             {/* One copy per recipient, each reported independently: one

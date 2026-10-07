@@ -1000,7 +1000,27 @@ async function updateStatus(
      * After the commit, never awaited: the order has moved and a phone that
      * cannot be reached must not undo that.
      */
-    notifyOrderStage(String(order.id), resolvedStatus);
+    /*
+     * WHICH ITEMS ARE BEING HELD, NAMED IN THAT MESSAGE.
+     *
+     * "Some items are ready, the rest are still being worked on" tells a
+     * hotel that something is held but not what, and the hotel's next move
+     * is to ring and ask. The held lines and their quantities are listed so
+     * the message answers that before it is asked.
+     *
+     * `splitSummary` is populated only on the ready step that carries a
+     * pending list, and only lines with something held are named — so an
+     * order with nothing pending sends exactly the message it always did.
+     */
+    const heldLines = splitSummary.filter((item) => item.pending_quantity > 0);
+    const pendingDetail =
+      heldLines.length > 0
+        ? `Still being worked on: ${heldLines
+            .map((item) => `${item.item_name} (${item.pending_quantity})`)
+            .join(', ')}.`
+        : undefined;
+
+    notifyOrderStage(String(order.id), resolvedStatus, pendingDetail);
 
     if (target === 'accepted' || target === 'out_for_delivery') {
       const jobType = target === 'accepted' ? 'PICKUP' : 'DELIVERY';

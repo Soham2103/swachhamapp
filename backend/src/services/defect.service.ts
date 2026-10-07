@@ -472,7 +472,21 @@ async function loadDefectDetails(defect: DefectRecord, order: any): Promise<Defe
 
   return {
     orderNumber: order.order_number,
-    customerName: order.customer_name,
+    /*
+     * THE ESTABLISHMENT, NOT THE LEGAL NAME.
+     *
+     * `customer_name` resolves to `businesses.name`, which for every hotel on
+     * the system is its registered legal name — "RAVINDRA GANGARAM
+     * KSHIRSAGAR" where the recipients of this report know the place as
+     * "SADHANA EXECUTIVE". A damage report is read by a sorter, a manager and
+     * the hotel's own staff, none of whom recognise the entity on the GST
+     * certificate, so the trading name is the one that identifies the order.
+     *
+     * The fallback chain is untouched behind it: a business with no
+     * establishment name recorded, and every customer order (which has no
+     * business row at all), reads exactly as before.
+     */
+    customerName: order.establishment_name || order.customer_name,
     establishmentName: order.establishment_name || null,
     orderDate: order.order_date || '—',
     itemName,
@@ -504,7 +518,15 @@ function buildDefectMessage(details: DefectDetails): string {
     `Order ID: #${details.orderNumber}`,
     `Order Date: ${details.orderDate}`,
     `Customer: ${details.customerName}`,
-    details.establishmentName ? `Business: ${details.establishmentName}` : null,
+    /*
+     * Dropped when it would repeat the line above. Now that the Customer line
+     * names the establishment, a business order would otherwise print the
+     * same hotel twice under two headings. The same rule the other optional
+     * lines follow: a line with nothing of its own to say is not printed.
+     */
+    details.establishmentName && details.establishmentName !== details.customerName
+      ? `Business: ${details.establishmentName}`
+      : null,
     `Item: ${details.itemName}`,
     `Service Type: ${details.serviceType}`,
     `Total Quantity: ${details.totalQuantity}`,
