@@ -10,9 +10,9 @@ import { DailyReport, DailyReportRow } from './dailyReport.service';
  * the rows are, exactly once, and this renders them — so what the screen
  * counts and what the PDF prints cannot be two different days' work.
  *
- * FIVE COLUMNS, IN THE ORDER THEY WERE ASKED FOR:
+ * SIX COLUMNS, IN THE ORDER THEY WERE ASKED FOR:
  *
- *   Date | Establishment Name | Basic Amount | CGST | SGST
+ *   Date | Establishment Name | Basic Amount | CGST | SGST | Total
  *
  * A4 PORTRAIT, unlike the Registered User sheet's landscape: five columns, of
  * which three are short money figures, fit a portrait page comfortably, and a
@@ -39,10 +39,17 @@ const COLUMNS: Column[] = [
   { head: 'Date', width: 74, align: 'left', value: (r) => dmy(r.date) },
   // The widest share by far: an establishment name is the only free text here
   // and the only column a reader scans down.
-  { head: 'Establishment Name', width: 200, align: 'left', value: (r) => r.establishment_name },
+  { head: 'Establishment Name', width: 168, align: 'left', value: (r) => r.establishment_name },
   { head: 'Basic Amount', width: 86, align: 'right', value: (r) => inr(r.basic_amount) },
   { head: 'CGST', width: 72, align: 'right', value: (r) => inr(r.cgst) },
   { head: 'SGST', width: 72, align: 'right', value: (r) => inr(r.sgst) },
+  /*
+   * Basic + CGST + SGST, added by the service from the printed parts so the
+   * row adds up to what is in the three cells to its left. Given the most
+   * width of the money columns because it is the figure a reader is looking
+   * for and the largest number on the line.
+   */
+  { head: 'Total', width: 92, align: 'right', value: (r) => inr(r.total) },
 ];
 
 export function buildDailyReportPdf(report: DailyReport): Promise<Buffer> {
@@ -121,7 +128,17 @@ export function buildDailyReportPdf(report: DailyReport): Promise<Buffer> {
     const ROW_H = 17;
     const HEAD_H = 21;
 
-    const cell = (text: string, x: number, top: number, col: typeof cols[number]) => {
+    /*
+     * Typed to what it actually uses — a width and an alignment — rather
+     * than to the row-column type, so the establishment tally at the foot
+     * can share it without inventing a `value` function it has no use for.
+     */
+    const cell = (
+      text: string,
+      x: number,
+      top: number,
+      col: { width: number; align: 'left' | 'right' }
+    ) => {
       pdf.text(fit(text, col.width), x + 4, top, {
         width: col.width - 8,
         align: col.align,
@@ -187,6 +204,7 @@ export function buildDailyReportPdf(report: DailyReport): Promise<Buffer> {
       inr(report.totals.basic_amount),
       inr(report.totals.cgst),
       inr(report.totals.sgst),
+      inr(report.totals.total),
     ];
     cols.forEach((col, index) => {
       cell(totalsText[index], x, y + 6, col);
@@ -208,6 +226,103 @@ export function buildDailyReportPdf(report: DailyReport): Promise<Buffer> {
           left,
           y + 6
         );
+    }
+
+    /* ===================================================================
+     * ESTABLISHMENT-WISE ORDER COUNT
+     *
+     * Who the day's orders came from, and how many each. It sits at the END
+     * because it is a summary OF the table above, and a reader reaches it
+     * having already seen the lines it counts.
+     *
+     * IT ANSWERS TO THE SAME FILTERS BY CONSTRUCTION. The service tallies it
+     * from the very rows this table was drawn from — the ones that survived
+     * the date range and the B2B/B2C segment — rather than counting orders
+     * again. There is no second query that could be given a different
+     * period and no second filter to forget.
+     * =================================================================== */
+    if (report.establishments.length > 0) {
+      const TALLY_H = 16;
+      // Room for the heading, the column head and at least one row, or the
+      // section is orphaned at the foot of a page with nothing under it.
+      if (y > pdf.page.height - MARGIN - TALLY_H * 4) {
+        pdf.addPage();
+        y = MARGIN;
+      } else {
+        y += ROW_H;
+      }
+
+      // left + 4, not left: `cell` insets its text by the same 4pt, so this
+      // heading lines up with the column label and the names beneath it
+      // instead of hanging 4pt off to their left.
+      pdf.fillColor(THEME.TEXT).font('Helvetica-Bold').fontSize(10)
+        .text('Establishment-wise Order Count', left + 4, y);
+      y += 18;
+
+      /* Three columns: the name, how many orders, and what they came to.
+         The amount is carried so this section reconciles with the table
+         rather than being a count a reader has to take on trust. */
+      const tally = [
+        { head: 'Establishment Name', width: 300, align: 'left' as const },
+        { head: 'Orders', width: 90, align: 'right' as const },
+        { head: 'Total (Rs.)', width: 110, align: 'right' as const },
+      ];
+      const tallyScale = available / tally.reduce((sum, c) => sum + c.width, 0);
+      const tallyCols = tally.map((c) => ({ ...c, width: Math.floor(c.width * tallyScale) }));
+      const tallyWidth = tallyCols.reduce((sum, c) => sum + c.width, 0);
+
+      const drawTallyHead = () => {
+        pdf.rect(left, y, tallyWidth, HEAD_H).fill(THEME.PRIMARY);
+        let tx = left;
+        pdf.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8);
+        for (const col of tallyCols) {
+          cell(col.head, tx, y + 7, col);
+          tx += col.width;
+        }
+        y += HEAD_H;
+      };
+      drawTallyHead();
+
+      report.establishments.forEach((entry, index) => {
+        if (y > pdf.page.height - MARGIN - TALLY_H * 2) {
+          pdf.addPage();
+          y = MARGIN;
+          drawTallyHead();
+        }
+        if (index % 2 === 1) {
+          pdf.rect(left, y, tallyWidth, TALLY_H).fill(THEME.ZEBRA);
+        }
+        let tx = left;
+        pdf.fillColor(THEME.TEXT).font('Helvetica').fontSize(8);
+        const values = [
+          entry.establishment_name,
+          String(entry.order_count),
+          inr(entry.total),
+        ];
+        tallyCols.forEach((col, i) => {
+          cell(values[i], tx, y + 5, col);
+          tx += col.width;
+        });
+        pdf.moveTo(left, y + TALLY_H).lineTo(left + tallyWidth, y + TALLY_H)
+          .strokeColor(THEME.RULE).lineWidth(0.4).stroke();
+        y += TALLY_H;
+      });
+
+      /* The tally's own total. It must equal the table's, and printing both
+         is what lets a reader see that it does. */
+      pdf.rect(left, y, tallyWidth, TALLY_H + 3).fill(THEME.PRIMARY);
+      let tx = left;
+      pdf.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(8);
+      const tallyTotals = [
+        `${report.establishments.length} establishment`
+          + `${report.establishments.length === 1 ? '' : 's'}`,
+        String(report.totals.order_count),
+        inr(report.totals.total),
+      ];
+      tallyCols.forEach((col, i) => {
+        cell(tallyTotals[i], tx, y + 6, col);
+        tx += col.width;
+      });
     }
 
     pdf.end();

@@ -82,6 +82,12 @@ export interface DailyReportRow {
   basic_amount: number;
   cgst: number;
   sgst: number;
+  /**
+   * What the order comes to with tax: basic + CGST + SGST (+ IGST, which is
+   * zero on every intra-state order and is added so an inter-state one does
+   * not read as cheaper than it is).
+   */
+  total: number;
   /** Non-zero only for an inter-state order. Not a printed column. */
   igst: number;
   /** Not printed. Carried so a figure can be traced back to its order. */
@@ -94,6 +100,23 @@ export interface DailyReportTotals {
   cgst: number;
   sgst: number;
   igst: number;
+  /** The Total column added up. */
+  total: number;
+}
+
+/**
+ * How many orders one establishment placed over the period.
+ *
+ * Tallied from the SAME rows the table is drawn from, never from a second
+ * query. A second query would be a second place to write the date range and
+ * the B2B/B2C filter, and the day somebody changes one and not the other,
+ * the tally and the table above it stop agreeing while both look right.
+ */
+export interface DailyReportEstablishment {
+  establishment_name: string;
+  order_count: number;
+  /** What those orders came to, so the tally reconciles with the table. */
+  total: number;
 }
 
 export interface DailyReport {
@@ -104,6 +127,8 @@ export interface DailyReport {
   to: string;
   rows: DailyReportRow[];
   totals: DailyReportTotals;
+  /** One entry per establishment on this report, most orders first. */
+  establishments: DailyReportEstablishment[];
   /** Percent, from configuration — named on the document so it is auditable. */
   gst_rate: number;
   supplier_state: string;
@@ -245,14 +270,25 @@ export async function buildDailyReport(
     const half = money(tax / 2);
     const intraState = !row.state || stateKey(row.state) === stateKey(supplierState);
 
+    const cgst = intraState ? half : 0;
+    // The remainder, not a second halving — see the header note.
+    const sgst = intraState ? money(tax - half) : 0;
+    const igst = intraState ? 0 : tax;
+
     out.push({
       date: String(row.order_date),
       establishment_name: String(row.establishment_name),
       basic_amount: basic,
-      cgst: intraState ? half : 0,
-      // The remainder, not a second halving — see the header note.
-      sgst: intraState ? money(tax - half) : 0,
-      igst: intraState ? 0 : tax,
+      cgst,
+      sgst,
+      /*
+       * ADDED FROM THE PARTS, not recomputed as basic x (1 + rate). Each
+       * half is already rounded to the paisa, so adding what is PRINTED is
+       * the only way the Total column agrees with the three columns to its
+       * left on every single row.
+       */
+      total: money(basic + cgst + sgst + igst),
+      igst,
       order_number: String(row.order_number),
     });
   }
@@ -264,8 +300,40 @@ export async function buildDailyReport(
       cgst: money(sum.cgst + r.cgst),
       sgst: money(sum.sgst + r.sgst),
       igst: money(sum.igst + r.igst),
+      total: money(sum.total + r.total),
     }),
-    { order_count: 0, basic_amount: 0, cgst: 0, sgst: 0, igst: 0 }
+    { order_count: 0, basic_amount: 0, cgst: 0, sgst: 0, igst: 0, total: 0 }
+  );
+
+  /*
+   * THE ESTABLISHMENT TALLY.
+   *
+   * Built from `out` — the rows that already survived the date range and
+   * the segment filter — so it answers to exactly the same filters as the
+   * table by construction rather than by being given them again.
+   *
+   * Most orders first, then alphabetically: the busiest establishment leads,
+   * and two on the same count have a stable order instead of whichever the
+   * map happened to hold first.
+   */
+  const byEstablishment = new Map<string, DailyReportEstablishment>();
+  for (const row of out) {
+    const held = byEstablishment.get(row.establishment_name);
+    if (held) {
+      held.order_count += 1;
+      held.total = money(held.total + row.total);
+    } else {
+      byEstablishment.set(row.establishment_name, {
+        establishment_name: row.establishment_name,
+        order_count: 1,
+        total: row.total,
+      });
+    }
+  }
+  const establishments = [...byEstablishment.values()].sort(
+    (a, b) =>
+      b.order_count - a.order_count
+      || a.establishment_name.localeCompare(b.establishment_name)
   );
 
   const dateLabel = from === to ? from : `${from} to ${to}`;
@@ -277,6 +345,7 @@ export async function buildDailyReport(
     to,
     rows: out,
     totals,
+    establishments,
     gst_rate: gstRate,
     supplier_state: supplierState,
   };

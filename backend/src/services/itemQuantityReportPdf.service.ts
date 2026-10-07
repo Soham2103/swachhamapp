@@ -745,12 +745,17 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
         // No total under Rate: a column of prices does not add up to
         // anything, and a figure there would invite being read as one.
         figure(EMPTY, closingX + TOTAL_W, y + 6, RATE_W - 6, 8.5, true);
-        // THE TOTAL, IN WHOLE RUPEES, the way the invoice prints its own.
-        // The Amount column above keeps its paise: those are the parts this
-        // is the sum of, and rounding them would leave a column that does
-        // not add up to the figure under it.
+        /*
+         * THE EX-TAX SUM, which is what this column adds up to.
+         *
+         * It keeps its paise, unlike the payable figure below: the Amount
+         * cells above are what it is the sum of, and rounding it here would
+         * leave a column that does not add up to its own total. The amount
+         * the customer actually owes is in the tax block under the table,
+         * where the GST that is missing from this figure is added to it.
+         */
         figure(
-          inrWhole(report.amount_total),
+          inr(report.amount_total),
           closingX + TOTAL_W + RATE_W, y + 6, AMOUNT_W - 6, 8.5, true
         );
       }
@@ -788,11 +793,75 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
       y = doc.y + 6;
     }
 
+    /* =================================================================
+     * THE TAX, AND WHAT IS ACTUALLY PAYABLE
+     *
+     * The grid above is ex-tax and always has been, which left this sheet
+     * quoting a smaller figure than the invoice it travels with. The two
+     * documents go to the customer together, so they have to agree.
+     *
+     * THESE ARE THE INVOICE'S OWN NUMBERS. Where an invoice has been issued
+     * for this period they are read from it rather than recalculated, so
+     * whatever it was raised with — including any deduction — is what shows
+     * here. `tax.from_issued_invoice` says which happened, and the note
+     * below says so in words rather than leaving a reader to wonder whether
+     * two documents were computed twice.
+     * ================================================================= */
+    const tax = report.tax;
+    const taxBoxW = 240;
+    const taxLeft = left + width - taxBoxW;
+    /*
+     * The grid above sets its Amount figures `AMOUNT_W - 6` wide, so they
+     * stop 6pt short of the column's edge. These figures are read against
+     * those, directly beneath them, so they stop 6pt short too — otherwise
+     * the same 49,093.00 appears twice, 6pt apart, in what reads as one
+     * column of money.
+     */
+    const taxRow = (label: string, value: string, strong = false) => {
+      doc.fillColor(strong ? THEME.TEXT : THEME.MUTED)
+        .font(strong ? 'Helvetica-Bold' : 'Helvetica')
+        .fontSize(strong ? 10 : 8.5);
+      doc.text(label, taxLeft, y, { width: taxBoxW - 90 });
+      doc.text(value, taxLeft + taxBoxW - 90, y, { width: 90 - 6, align: 'right' });
+      y += strong ? 16 : 13;
+    };
+
+    if (y + 90 > bottomLimit) {
+      doc.addPage();
+      y = MARGIN;
+    }
+
+    doc.moveTo(taxLeft, y).lineTo(left + width, y)
+      .strokeColor(THEME.RULE).lineWidth(0.5).stroke();
+    y += 6;
+
+    taxRow('Taxable Value', inr(tax.taxable_value));
+    if (tax.intra_state) {
+      taxRow(`CGST @ ${tax.gst_rate / 2}%`, inr(tax.cgst));
+      taxRow(`SGST @ ${tax.gst_rate / 2}%`, inr(tax.sgst));
+    } else {
+      taxRow(`IGST @ ${tax.gst_rate}%`, inr(tax.igst));
+    }
+
+    doc.moveTo(taxLeft, y).lineTo(left + width, y)
+      .strokeColor(THEME.PRIMARY).lineWidth(1).stroke();
+    y += 5;
+    /*
+     * THE PAYABLE FIGURE, IN WHOLE RUPEES — the same `inrWhole` the invoice
+     * prints its own total with, so the two documents round identically
+     * rather than one showing 1,800.68 and the other 1,801.
+     */
+    taxRow('Total', inrWhole(tax.grand_total), true);
+    y += 4;
+
     doc.fillColor(THEME.MUTED).font('Helvetica').fontSize(7.5)
       .text(
         'Quantities are the billable pieces for the period and laundry type stated above. ' +
-          'Amount is quantity x rate, exclusive of tax. This sheet accompanies the tax invoice ' +
-          'of the same number and does not itself demand payment.',
+          'Amount is quantity x rate, exclusive of tax; the Total above includes GST and '
+          + (tax.from_issued_invoice
+            ? 'is taken from the tax invoice of the same number.'
+            : 'is what the tax invoice for this period will charge.')
+          + ' This sheet accompanies that invoice and does not itself demand payment.',
         left, y, { width }
       );
 

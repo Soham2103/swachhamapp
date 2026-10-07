@@ -8,7 +8,16 @@ import {
   invoiceNumberFor,
   issuedInvoiceNumberFor,
   displayInvoiceNumber,
+  findInvoiceForPeriod,
 } from './gstInvoice.service';
+/*
+ * `stateKey` from the GST REPORT, which is where the exported one lives.
+ * `gstInvoice` keeps a private copy of the same comparison; the two are
+ * character-for-character identical and that file says so. Importing the
+ * exported one rather than adding a third copy is what keeps all the
+ * readers of a customer's state agreeing about the CGST/SGST split.
+ */
+import { stateKey } from './gstReport.service';
 
 /**
  * THE DAY-WISE ITEM QUANTITY REPORT.
@@ -121,6 +130,49 @@ export interface ItemQuantityReport {
   amount_total: number;
   /** How many orders the grid was built from. */
   order_count: number;
+
+  /**
+   * THE TAX, AND THE FINAL AMOUNT — THE INVOICE'S, NOT A SECOND OPINION.
+   *
+   * This document accompanies an invoice for the same business, period and
+   * laundry type, and the two used to disagree about what the customer
+   * owes: the summary printed `amount_total`, which is EX-TAX, while the
+   * invoice printed a grand total WITH GST. Two documents in one envelope
+   * quoting different figures is the kind of thing a customer notices and
+   * nobody can explain.
+   *
+   * WHERE THESE COME FROM, in order of preference:
+   *
+   *   1. THE ISSUED INVOICE'S OWN STORED AMOUNTS, when one exists for this
+   *      period. Not recomputed — read. Whatever that invoice was raised
+   *      with, including any deduction applied at the time, is what the
+   *      customer was billed, and this document must agree with THAT rather
+   *      than with a fresh calculation that might land a rupee away.
+   *
+   *   2. Otherwise the same arithmetic the invoice would use: the
+   *      configured rate on the ex-tax total, halved, with the remainder to
+   *      SGST so an odd paisa still adds up.
+   *
+   * The CGST/SGST SPLIT is derived the way `gstReport.service` derives it
+   * from a stored row — the invoices table keeps one `tax_amount`, not the
+   * two halves — using the same `stateKey` comparison, so all three readers
+   * of that column split it identically.
+   */
+  tax: {
+    gst_rate: number;
+    /** What GST is charged on. Equals `amount_total` when no deduction. */
+    taxable_value: number;
+    cgst: number;
+    sgst: number;
+    /** Non-zero only for an inter-state supply. */
+    igst: number;
+    total_tax: number;
+    /** Taxable + tax. THE figure, and the invoice's own. */
+    grand_total: number;
+    intra_state: boolean;
+    /** True when these came from an issued invoice rather than arithmetic. */
+    from_issued_invoice: boolean;
+  };
 }
 
 function requireDate(value: unknown, label: string): string {
@@ -364,5 +416,88 @@ export async function buildItemQuantityReport(
     grand_total: grandTotal,
     amount_total: amountTotal,
     order_count: Number(orderCountResult.rows[0]?.c || 0),
+    tax: await resolveTax(businessId, from, to, laundryType ?? null, amountTotal, business.state),
   };
+}
+
+/** Rounded to the paisa, the way every money figure in these services is. */
+const money = (value: number) => Math.round((Number(value) || 0) * 100) / 100;
+
+/**
+ * The tax and the final amount for this period — the INVOICE's, wherever
+ * there is an invoice to ask.
+ *
+ * See the `tax` block on `ItemQuantityReport` for why this prefers a stored
+ * invoice over its own arithmetic.
+ */
+async function resolveTax(
+  businessId: string,
+  from: string,
+  to: string,
+  laundryType: InvoiceLaundryType | null,
+  amountTotal: number,
+  customerState: string | null
+): Promise<ItemQuantityReport['tax']> {
+  const gstRate = Number(config.GST_RATE_PERCENT) || 0;
+  const supplierState = config.COMPANY_STATE;
+  /*
+   * The same comparison `gstInvoice` and `gstReport` make. A customer with
+   * no state recorded is treated as intra-state, exactly as the invoice
+   * treats them — so the two documents cannot disagree about the split.
+   */
+  const intraState = !customerState || stateKey(customerState) === stateKey(supplierState);
+
+  const split = (taxable: number, tax: number, issued: boolean) => {
+    const half = money(tax / 2);
+    return {
+      gst_rate: gstRate,
+      taxable_value: money(taxable),
+      cgst: intraState ? half : 0,
+      // The remainder, not a second halving: an odd paisa must still add up
+      // to the tax the invoice charged.
+      sgst: intraState ? money(tax - half) : 0,
+      igst: intraState ? 0 : money(tax),
+      total_tax: money(tax),
+      grand_total: money(taxable + tax),
+      intra_state: intraState,
+      from_issued_invoice: issued,
+    };
+  };
+
+  /*
+   * AN ISSUED INVOICE IS READ, NOT RECOMPUTED. `findInvoiceForPeriod` is the
+   * project's one rule for "which invoice covers this period", so the
+   * matching cannot drift from the invoice side. Cycle rows are looked at
+   * first and ad-hoc rows second, because that is the order a period is
+   * normally billed in.
+   */
+  try {
+    const ref =
+      (await findInvoiceForPeriod(businessId, from, to, laundryType, false))
+      || (await findInvoiceForPeriod(businessId, from, to, laundryType, true));
+
+    if (ref) {
+      const stored = await query<{ taxable_amount: number; tax_amount: number }>(
+        `SELECT taxable_amount, tax_amount FROM business_invoices WHERE id = ?`,
+        [String(ref.id)]
+      );
+      const row = stored.rows[0];
+      if (row && row.taxable_amount !== null && row.tax_amount !== null) {
+        return split(Number(row.taxable_amount), Number(row.tax_amount), true);
+      }
+    }
+  } catch (error) {
+    /*
+     * A failure to FIND the invoice must not cost the summary its tax rows.
+     * It falls through to the arithmetic below, which is what an un-invoiced
+     * period uses anyway.
+     */
+    logger.warn(
+      `[ItemQuantityReport] could not read the issued invoice's amounts; `
+        + `computing the tax instead: ${(error as Error)?.message}`
+    );
+  }
+
+  // No invoice yet: what one raised now would charge.
+  return split(amountTotal, money((amountTotal * gstRate) / 100), false);
 }
