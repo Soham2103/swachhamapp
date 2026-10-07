@@ -50,7 +50,9 @@
         {
           "microphonePermission": "Swachham uses the microphone so you can speak your order to the assistant.",
           "speechRecognitionPermission": "Swachham turns what you say into your order.",
-          "androidSpeechServicePackages": ["com.google.android.googlequicksearchbox"]
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox"
+          ]
         }
       ],
       [
@@ -62,11 +64,11 @@
         }
       ]
     ],
+    "owner": "swapnalip",
     "extra": {
       "eas": {
-        "projectId": "96c48761-101a-412b-81d4-613e3657cf22"
+        "projectId": "e309d5b9-c32c-4406-af3e-f0528443c1ff"
       }
-    },
-    "owner": "swachhamapps-team"
+    }
   }
 }
