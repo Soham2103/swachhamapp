@@ -507,10 +507,35 @@ const styles = StyleSheet.create({
   emptyBlock: { alignItems: 'center', gap: SPACING.sm, paddingVertical: SPACING.xxl },
 
   // ---- Filters ----
+  /*
+   * WHY BOTH ROWS SAY `flexShrink: 0`.
+   *
+   * React Native's ScrollView carries its own base style of
+   * `{ flexGrow: 1, flexShrink: 1 }`. Setting `flexGrow: 0` stopped these
+   * two rows claiming the list's height, but it left `flexShrink: 1` in
+   * place — so they were the only children of this column that COULD be
+   * shrunk. Once the order list below them overflowed the page, Yoga took
+   * the space back out of the only places it was allowed to: these rows
+   * were squeezed below the height of their own chips, which then clipped
+   * and ran into each other. That is the overlap.
+   *
+   * `flexShrink: 0` says a filter row is its chips' height and nothing
+   * less. A long list now overflows into its own scrolling, which is where
+   * it belongs, instead of into the controls that filter it.
+   */
   /* The month strip scrolls, so it sets its padding on the content rather
      than the ScrollView, or the last chip would clip at the right edge. */
-  monthRow: { flexGrow: 0, paddingTop: SPACING.sm },
-  monthRowContent: { flexDirection: 'row', gap: SPACING.xs, paddingHorizontal: SPACING.md },
+  monthRow: { flexGrow: 0, flexShrink: 0, paddingTop: SPACING.sm },
+  /* `alignItems: 'center'` rather than the default stretch: a chip is its
+     own `minHeight`, so one wrapping label cannot make every chip beside it
+     taller. Both rows do this, which is what keeps them the same height and
+     on the same baseline. */
+  monthRowContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.xs,
+    paddingHorizontal: SPACING.md,
+  },
   /* filterChip without `flex: 1`: these size to their label instead of
      splitting the row, because there can be any number of months. */
   monthChip: {
@@ -525,11 +550,18 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.Surface,
   },
   /* Like `monthRow`: `flexGrow: 0` so a scrolling row in a column does not
-     claim the height the order list needs, and the padding sits on the
+     claim the height the order list needs, `flexShrink: 0` so the list
+     cannot take that height back off it, and the padding sits on the
      content so the last chip is not clipped at the right edge. */
-  filterRow: { flexGrow: 0, paddingTop: SPACING.sm, paddingBottom: SPACING.xs },
+  filterRow: {
+    flexGrow: 0,
+    flexShrink: 0,
+    paddingTop: SPACING.sm,
+    paddingBottom: SPACING.xs,
+  },
   filterRowContent: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: SPACING.xs,
     paddingHorizontal: SPACING.md,
   },
@@ -577,11 +609,20 @@ const styles = StyleSheet.create({
   },
   retryButtonText: { color: COLORS.Surface, fontFamily: TYPOGRAPHY.fontFamily, fontWeight: '600' },
   listContent: { padding: SPACING.md, paddingBottom: SPACING.xxl },
+  /*
+   * SLIGHTLY SMALLER, SAME CONTENTS.
+   *
+   * Every line the card carried it still carries — the order number, the
+   * status, the date, the tags and the item counts. What came off is the
+   * padding around them and the gap to the next card, about 26dp a card,
+   * so one more order shows on a phone and the filter rows above are not
+   * the only thing competing with the list for the page.
+   */
   card: {
     backgroundColor: COLORS.Surface,
     borderRadius: BORDER_RADIUS.lg,
-    padding: SPACING.md,
-    marginBottom: SPACING.md,
+    padding: 12,
+    marginBottom: 10,
     ...SHADOWS.light,
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
@@ -610,7 +651,7 @@ const styles = StyleSheet.create({
     color: COLORS.TextSecondary,
     marginTop: 2,
   },
-  tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs, marginTop: SPACING.sm },
+  tagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs, marginTop: 6 },
   tag: {
     backgroundColor: COLORS.Background,
     borderRadius: BORDER_RADIUS.sm,
@@ -624,10 +665,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: SPACING.md,
+    marginTop: SPACING.sm,
     borderTopWidth: 1,
     borderTopColor: COLORS.Border,
-    paddingTop: SPACING.sm,
+    paddingTop: 6,
   },
   metaText: { fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm, color: COLORS.TextSecondary },
   totalWrap: { flexDirection: 'row', alignItems: 'center', gap: 2 },

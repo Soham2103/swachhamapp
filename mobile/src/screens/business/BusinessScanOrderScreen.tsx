@@ -531,7 +531,21 @@ export default function BusinessScanOrderScreen({ navigation }: any) {
       Alert.alert(
         'Order placed',
         `${order.order_number} has been placed and is waiting to be accepted.`,
-        [{ text: 'OK', onPress: () => navigation.navigate('BusinessOrdersScreen') }]
+        [{
+          text: 'OK',
+          /*
+           * HOME, NOT THIS PAGE. The order is placed, so the reviewed list
+           * and the photographs behind it describe an order that already
+           * exists — staying here invites a second placing of the same one.
+           *
+           * THE SAME NESTED FORM BusinessTimeSlotScreen USES. Home is
+           * `HomeScreen` inside BusinessHomeStack, and naming the tab and
+           * the screen within it lands on Home rather than wherever that
+           * tab was last left. It also clears the scan out of the stack, so
+           * Back does not return to a filled-in review of a placed order.
+           */
+          onPress: () => navigation.navigate('BusinessHome', { screen: 'HomeScreen' }),
+        }]
       );
     } catch (e: any) {
       fail(extractErrorMessage(e, 'That order could not be placed.'));
