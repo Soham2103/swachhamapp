@@ -56,11 +56,23 @@ import { logger } from '../utils/logger';
  * Every route below sits behind the project's existing authentication and role
  * middleware, applied once at router level: a request without a token is
  * rejected with 401, and a token for any other role — customer, business,
- * admin — with 403. There is no frontend-only check anywhere in this module.
+ * rider — with 403. There is no frontend-only check anywhere in this module.
+ *
+ * A SUPER ADMIN IS ADMITTED TO ALL OF IT, the same way a Super Admin shares
+ * the Manager's order-request queue in `manager.routes`. The Super Admin's
+ * Sorter section is the Sorter's own screens calling these same endpoints —
+ * there is no second sorting API and no second set of rules, so whatever
+ * either role does lands on the same orders, the same batches and the same
+ * statuses, and neither can drift from the other.
+ *
+ * It is the WHOLE router rather than a list of shared prefixes, because the
+ * requirement is that a Super Admin can do everything a Sorter can. A
+ * prefix list would be a second place to remember every time a sorting
+ * route is added, and the one forgotten would be the one that 403s.
  */
 const router = Router();
 router.use(authenticate);
-router.use(authorize('SORTER'));
+router.use(authorize('SORTER', 'SUPER_ADMIN'));
 
 // The Sorter queue, plus the counts behind the dashboard cards.
 // Optional ?stage=confirmed|accepted|ready narrows the list.
@@ -177,9 +189,10 @@ router.patch('/orders/:id/status', async (req: Request, res: Response, next: Nex
  *
  * It REPLACES rather than accumulates: sending 2 after 3 leaves 2 held.
  *
- * SORTER ONLY, by construction -- `authorize('SORTER')` runs at the top of
- * this router, so a customer or business token is refused with 403 before
- * this handler is reached. Nothing here is hidden by the UI alone.
+ * SORTING ROLES ONLY, by construction -- `authorize('SORTER','SUPER_ADMIN')`
+ * runs at the top of this router, so a customer, business or rider token is
+ * refused with 403 before this handler is reached. Nothing here is hidden by
+ * the UI alone.
  *
  * NOTHING FINANCIAL MOVES. Holding pieces back or releasing them does not
  * touch price, billed quantity, invoice or payment: that is what separates
@@ -222,8 +235,9 @@ router.patch(
  * the others as they were. Sending a field as null clears that count back to
  * "not counted", which is a different thing from 0.
  *
- * SORTER ONLY, by construction — `authorize('SORTER')` runs at the top of this
- * router, so any other token is refused with 403 before this handler runs.
+ * SORTING ROLES ONLY, by construction — `authorize('SORTER','SUPER_ADMIN')`
+ * runs at the top of this router, so any other token is refused with 403
+ * before this handler runs.
  *
  * NOTHING FINANCIAL MOVES, and no status changes. Counting a line is a note
  * taken during sorting, not a step in the workflow.
@@ -541,12 +555,15 @@ router.post(
 /* ===================================================================
  * DEFECTIVE PIECE ADJUSTMENT
  *
- * SORTER ONLY, and enforced HERE. `authorize('SORTER')` is applied once at
- * the top of this router, so every route below is closed to customers,
- * businesses and riders by construction — a customer's token cannot reach
- * these endpoints whatever the app chooses to render. Super Admin reads the
- * adjustment through its own Business Account routes and has no write path
- * to it at all.
+ * SORTING ROLES ONLY, and enforced HERE. `authorize('SORTER','SUPER_ADMIN')`
+ * is applied once at the top of this router, so every route below is closed
+ * to customers, businesses and riders by construction — a customer's token
+ * cannot reach these endpoints whatever the app chooses to render.
+ *
+ * SUPER ADMIN NOW HAS A WRITE PATH, which it did not before: its Sorter
+ * section is these same screens on these same endpoints. It still reads the
+ * adjustment through its own Business Account routes as well; that side is
+ * unchanged.
  * =================================================================== */
 
 /**

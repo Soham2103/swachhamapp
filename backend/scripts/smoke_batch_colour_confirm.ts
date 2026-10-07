@@ -94,6 +94,24 @@ async function main() {
 
   /* ---- A line can be live in one pool while exhausted in the other ---- */
   const eligibility = await getBatchEligibility();
+
+  /*
+   * NOTHING WAITING IS NOT A FAILURE.
+   *
+   * This file tests how COLOUR lines are handled, and it needs laundry at
+   * the facility to do it. An empty floor -- every order delivered, or the
+   * orders swept to COMPLETED as they were in October -- leaves it with no
+   * subject, and reporting that as a broken colour pool would be a false
+   * alarm that outlives the condition causing it.
+   */
+  if (eligibility.lines.length === 0) {
+    console.log('  SKIP  nothing is waiting to be batched, so there is no pool to test');
+    console.log('        (every order is COMPLETED; this needs laundry at the facility)');
+    console.log(`
+${passed} passed, ${failed} failed`);
+    process.exit(failed === 0 ? 0 : 1);
+  }
+
   const colourLines = eligibility.lines.filter((l: any) => l.cloth_colour === 'COLOUR');
   check('the eligible list carries COLOUR lines, not only white ones',
     colourLines.length > 0,

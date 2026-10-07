@@ -81,6 +81,20 @@ export default function SorterDashboardScreen({ navigation }: any) {
     ]);
   };
 
+  /*
+   * WHO IS LOOKING AT THIS.
+   *
+   * A Sorter signs in here and this IS their app, so the corner button logs
+   * them out. A Super Admin arrives from their own dashboard with the whole
+   * admin stack behind them, and for them the same button would sign them
+   * out of everything — so they get Back instead.
+   *
+   * NOTHING ELSE DIFFERS. The queue, the cards, the counts, every screen
+   * this one opens and every request it makes are identical; only the one
+   * corner button knows which role is holding the phone.
+   */
+  const isSuperAdmin = String(user?.role || '').toUpperCase() === 'SUPER_ADMIN';
+
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.header}>
@@ -95,14 +109,25 @@ export default function SorterDashboardScreen({ navigation }: any) {
             {user?.name || user?.email || 'Sorter'}
           </Text>
         </View>
-        <TouchableOpacity
-          style={styles.logoutButton}
-          onPress={handleLogout}
-          accessibilityRole="button"
-          accessibilityLabel="Log out"
-        >
-          <Ionicons name="log-out-outline" size={22} color={COLORS.Error} />
-        </TouchableOpacity>
+        {isSuperAdmin ? (
+          <TouchableOpacity
+            style={styles.logoutButton}
+            onPress={() => navigation.goBack()}
+            accessibilityRole="button"
+            accessibilityLabel="Back to the admin dashboard"
+          >
+            <Ionicons name="arrow-back" size={22} color={COLORS.TextPrimary} />
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={styles.logoutButton}
+            onPress={handleLogout}
+            accessibilityRole="button"
+            accessibilityLabel="Log out"
+          >
+            <Ionicons name="log-out-outline" size={22} color={COLORS.Error} />
+          </TouchableOpacity>
+        )}
       </View>
 
       <ScrollView

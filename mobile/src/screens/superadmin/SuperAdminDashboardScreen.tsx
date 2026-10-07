@@ -377,6 +377,26 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
           <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
         </TouchableOpacity>
 
+        {/* SORTER: the Sorter's own dashboard, opened from here.
+
+            It is the SAME screens on the SAME /api/sorter endpoints, which
+            now admit a Super Admin — not a copy. So a batch confirmed here
+            and one confirmed on the Sorter's phone are the same row, and
+            neither side can show the other something stale.
+
+            Beside Order Requests because it is work to be done rather than
+            a report. */}
+        <TouchableOpacity
+          style={[styles.wideAction, { marginBottom: SPACING.sm }]}
+          onPress={() => navigation.navigate('SorterDashboardScreen')}
+          accessibilityRole="button"
+          accessibilityLabel="Sorter: open the sorting dashboard"
+        >
+          <Ionicons name="layers-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.wideActionText}>Sorter</Text>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
+        </TouchableOpacity>
+
         {/* Ticket Insight: one day's tickets and where each stands. A read,
             beside the other read-only admin entries -- the working queue
             lives on the Tickets screen and is untouched. */}

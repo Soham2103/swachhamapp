@@ -762,6 +762,28 @@ function SuperAdminStack() {
       screenOptions={{ headerShown: false }}
     >
       <Stack.Screen name="SuperAdminDashboard" component={SuperAdminDashboardScreen} />
+      {/* ---- THE SORTER SECTION ----
+          The Sorter's OWN screens, mounted here under the same route
+          names, exactly as the ticket screens already are: only one
+          role stack is mounted at a time, so the names cannot collide.
+
+          Reusing the screens is what keeps the two sides in step. They
+          call the same /api/sorter endpoints, which now admit a Super
+          Admin, so a batch confirmed from here and one confirmed by a
+          Sorter are the same row — there is no second sorting flow that
+          could fall behind. */}
+      <Stack.Screen name="SorterDashboardScreen" component={SorterDashboardScreen} />
+      <Stack.Screen name="SorterRequestsScreen" component={SorterRequestsScreen} />
+      <Stack.Screen name="SorterOrderDetailsScreen" component={SorterOrderDetailsScreen} />
+      <Stack.Screen name="SorterScanScreen" component={SorterScanScreen} />
+      <Stack.Screen name="SorterDefectCaptureScreen" component={SorterDefectCaptureScreen} />
+      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
+      <Stack.Screen
+        name="SorterBatchDistributionScreen"
+        component={SorterBatchDistributionScreen}
+      />
+      <Stack.Screen name="SorterBatchDetailScreen" component={SorterBatchDetailScreen} />
+      <Stack.Screen name="SorterBatchScanScreen" component={SorterBatchScanScreen} />
       <Stack.Screen name="SuperAdminApprovals" component={SuperAdminApprovalsScreen} />
       <Stack.Screen name="SuperAdminBusinessList" component={SuperAdminBusinessListScreen} />
       <Stack.Screen name="SuperAdminBusinessDetails" component={SuperAdminBusinessDetailsScreen} />
