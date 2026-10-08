@@ -7,6 +7,7 @@ import {
   drawPageWatermark,
   inr,
   inrWhole,
+  wholeRupees,
   dmy,
   periodFileNamePart,
   safeFileNamePart,
@@ -625,6 +626,37 @@ ${line.ordered_quantity} ordered, ${line.defective_quantity} defective — ` +
     } else {
       summaryRow(`IGST@${invoice.totals.gst_rate.toFixed(1)}%`, inr(invoice.totals.igst));
     }
+
+    /*
+     * THE ROUNDING, BETWEEN THE LAST TAX ROW AND THE TOTAL.
+     *
+     * The Total has always been printed in whole rupees while every figure
+     * above it keeps its paise, so the column did not visibly add up: a
+     * reader summing Taxable + SGST + CGST got 115.04 against a Total of
+     * 115 and had nothing on the page to explain the 4 paise. This states
+     * it, so the block reconciles:
+     *
+     *     amount before rounding  -  Rounding  =  Total
+     *            115.04           -    0.04    =   115
+     *            115.68           -   (0.32)   =   116
+     *
+     * DERIVED FROM THE PRINTED TOTAL, NOT FROM A SECOND RULE.
+     * `wholeRupees` is the very function `inrWhole` formats, so this line
+     * cannot disagree with the Total beneath it — including if the rounding
+     * rule is ever changed, because both would move together.
+     *
+     * NOTHING IS RECOMPUTED FROM IT. This is a statement about the figure
+     * already being printed; `grand_total`, the stored amount and every
+     * figure in the API are untouched, exactly as `inrWhole` documents.
+     *
+     * Rounded to the paisa before printing because the subtraction is
+     * floating point: 115.04 - 115 is 0.040000000000000036, and a value
+     * only ever shown to two places should not carry the rest of that.
+     */
+    const roundedTotal = wholeRupees(invoice.totals.grand_total);
+    const roundingDelta = Math.round((invoice.totals.grand_total - roundedTotal) * 100) / 100;
+    summaryRow('Rounding', inr(roundingDelta));
+
     summaryRow('Total', inrWhole(invoice.totals.grand_total), true);
 
     y = Math.max(doc.y, summaryY) + 14;

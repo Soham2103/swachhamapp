@@ -216,11 +216,29 @@ export function inr(value: number): string {
  * balance.
  */
 export function inrWhole(value: number): string {
-  const whole = String(Math.abs(Math.round(value)));
+  const whole = String(Math.abs(wholeRupees(value)));
   const last3 = whole.slice(-3);
   const rest = whole.slice(0, -3);
   const grouped = rest ? `${rest.replace(/\B(?=(\d{2})+(?!\d))/g, ',')},${last3}` : last3;
   return `${value < 0 ? '-' : ''}${grouped}`;
+}
+
+/**
+ * The SAME rounding as `inrWhole`, as a NUMBER rather than a string.
+ *
+ * It exists so a document that prints the rounded total can also state the
+ * rounding it applied, without a second expression deciding what "rounded"
+ * means. `inrWhole` is this function plus digit grouping, so the figure a
+ * reader sees and the figure the Rounding line is derived from are the same
+ * arithmetic — not two implementations that agree until one is edited.
+ *
+ * ≥ .50 goes UP, including on an even rupee: 10.50 -> 11, 11.50 -> 12,
+ * 10.49 -> 10. (`Math.round` is already half-up for positives; the absolute
+ * value keeps a negative behaving symmetrically rather than half-up toward
+ * zero.)
+ */
+export function wholeRupees(value: number): number {
+  return Math.sign(value) * Math.round(Math.abs(value));
 }
 
 /** "2026-08-21" -> "21-08-2026", the format the documents print. */

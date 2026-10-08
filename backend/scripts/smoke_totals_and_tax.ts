@@ -218,10 +218,26 @@ async function orderSummary() {
     const defectValue = built.lines.reduce(
       (sum: number, line: any) => sum + line.defective_quantity * line.rate, 0
     );
-    const expected = money(Number(inv.total_amount) + defectValue * (1 + built.totals.gst_rate / 100));
-    check('a rebuild exceeds the issued invoice by exactly the defective pieces',
-      near(built.totals.grand_total, expected),
-      `${inv.total_amount} + ${money(defectValue)} ex-tax = ${built.totals.grand_total}`);
+    const stored = Number(inv.total_amount);
+    const withDefects = money(stored + defectValue * (1 + built.totals.gst_rate / 100));
+
+    /*
+     * TWO LEGITIMATE ANSWERS, depending on WHEN the invoice was issued.
+     *
+     *   - Raised BEFORE defective pieces were billed: the rebuild is higher
+     *     by exactly their value, and by nothing else.
+     *   - Raised SINCE: the stored invoice already includes them, so the
+     *     rebuild matches it to the paisa.
+     *
+     * Either is correct; anything else is a drift worth failing on. This
+     * started as the first form only, which passed while the newest invoice
+     * happened to be an old one and failed the moment a newer one was
+     * picked — the test was asserting the fixture's age, not the rule.
+     */
+    check('a rebuild differs from the issued invoice by the defective pieces, or not at all',
+      near(built.totals.grand_total, withDefects) || near(built.totals.grand_total, stored),
+      `stored ${stored}, rebuild ${built.totals.grand_total}, `
+        + `defective ${money(defectValue)} ex-tax`);
 
     check('the summary still reports what was ISSUED, not the rebuild',
       near(report.tax.grand_total, Number(inv.total_amount)),
