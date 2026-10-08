@@ -778,10 +778,10 @@ function SuperAdminStack() {
       <Stack.Screen name="SorterOrderDetailsScreen" component={SorterOrderDetailsScreen} />
       <Stack.Screen name="SorterScanScreen" component={SorterScanScreen} />
       <Stack.Screen name="SorterDefectCaptureScreen" component={SorterDefectCaptureScreen} />
-      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
-      {/* Gate Pass, PDF only on this side -- see the screen. */}
-      <Stack.Screen name="SorterGatePassScreen">
-        {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
+      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
+      {/* Gate Pass, PDF only on this side -- see the screen. */}
+      <Stack.Screen name="SorterGatePassScreen">
+        {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
       </Stack.Screen>
       <Stack.Screen
         name="SorterBatchDistributionScreen"
@@ -927,10 +927,10 @@ function SorterStack() {
       {/* Batch processing: eligibility -> proposed distribution -> confirmed
           batch -> batch barcode scan. Added alongside the routes above, which
           keep working exactly as they did. */}
-      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
-      {/* Gate Pass, PDF only on this side -- see the screen. */}
-      <Stack.Screen name="SorterGatePassScreen">
-        {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
+      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
+      {/* Gate Pass, PDF only on this side -- see the screen. */}
+      <Stack.Screen name="SorterGatePassScreen">
+        {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
       </Stack.Screen>
       <Stack.Screen
         name="SorterBatchDistributionScreen"
