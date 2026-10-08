@@ -177,10 +177,77 @@ async function storage() {
   }
 }
 
+/* ===================================================================
+ * 4. THE TEMPLATE'S PARAMETER COUNT
+ * =================================================================== */
+
+/**
+ * THE BODY MUST CARRY EXACTLY AS MANY PARAMETERS AS THE TEMPLATE HAS.
+ *
+ * Meta refuses the WHOLE message on a mismatch (#132000) — nothing is
+ * delivered, rather than something imperfect — and the failure only shows
+ * up at send time, against the live account, which is the worst place to
+ * find it. The first version of this feature sent four parameters to a
+ * one-variable template for exactly that reason.
+ *
+ * Checked against the APPROVED template on the account when the credentials
+ * are present, so the code and Meta cannot drift apart unnoticed; skipped
+ * cleanly when they are not, so this suite still runs on a laptop.
+ */
+async function templateShape() {
+  console.log('\n4. THE TEMPLATE AND THE CODE AGREE\n');
+
+  const name = config.WHATSAPP_DAILY_REPORT_TEMPLATE;
+  const waba = (process.env.WHATSAPP_WABA_ID || '').trim();
+  const token = String(config.WHATSAPP_ACCESS_TOKEN || '').trim();
+
+  if (!name) { console.log('  SKIP  no WHATSAPP_DAILY_REPORT_TEMPLATE configured'); return; }
+  if (!waba || !token) { console.log('  SKIP  WHATSAPP_WABA_ID / token not set here'); return; }
+
+  const url = `https://graph.facebook.com/${config.WHATSAPP_API_VERSION}/${waba}`
+    + `/message_templates?name=${encodeURIComponent(name)}&limit=50`;
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+    .catch(() => null);
+  if (!response || !response.ok) { console.log('  SKIP  could not reach Meta to read the template'); return; }
+
+  const body: any = await response.json().catch(() => null);
+  const template = (body?.data || []).find((t: any) => t.name === name);
+  if (!template) { check(`the template "${name}" exists on the account`, false); return; }
+
+  check(`the template "${name}" exists on the account`, true,
+    `${template.language} · ${template.status}`);
+  check('its language matches WHATSAPP_TEMPLATE_LANG',
+    String(template.language) === String(config.WHATSAPP_TEMPLATE_LANG),
+    `${template.language} vs ${config.WHATSAPP_TEMPLATE_LANG}`);
+
+  const header = (template.components || []).find((c: any) => c.type === 'HEADER');
+  check('its header is a DOCUMENT, so a PDF can be attached',
+    String(header?.format) === 'DOCUMENT', String(header?.format));
+
+  const bodyComponent = (template.components || []).find((c: any) => c.type === 'BODY');
+  const variables = new Set<string>(String(bodyComponent?.text ?? '').match(/\{\{\d+\}\}/g) || []);
+
+  /*
+   * WHAT THE CODE ACTUALLY SENDS. One parameter, built in
+   * `sendDailyReportNow`. Stated here as a number rather than read from the
+   * service, so changing the service without changing the template — or the
+   * other way round — fails this assertion instead of failing at Meta.
+   */
+  const SENT_BY_THE_CODE = 1;
+  check('THE CODE SENDS AS MANY PARAMETERS AS THE TEMPLATE EXPECTS',
+    variables.size === SENT_BY_THE_CODE,
+    `template has ${variables.size}, code sends ${SENT_BY_THE_CODE}`);
+
+  if (String(template.status) !== 'APPROVED') {
+    console.log(`  NOTE  the template is ${template.status}; sends fail until Meta approves it.`);
+  }
+}
+
 async function main() {
   console.log('\nDAILY REPORT — WHATSAPP RECIPIENT');
   validation();
   await storage();
+  await templateShape();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }

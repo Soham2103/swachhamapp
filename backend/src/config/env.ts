@@ -251,12 +251,19 @@ interface AppConfig {
    *
    * NAMED, NEVER DEFAULTED TO A GUESS — the same rule the defect templates
    * follow. Its header format must be DOCUMENT (the report is a PDF, not a
-   * photograph), and its body takes four parameters in this order:
+   * photograph), and its body takes EXACTLY ONE parameter:
    *
-   *   {{1}} report type — "B2B" or "B2C"
-   *   {{2}} the period the report covers
-   *   {{3}} how many orders are on it
-   *   {{4}} the total including tax
+   *   {{1}} the period and the segment — "07-Oct-2026 (B2B)"
+   *
+   * ONE, because that is what the approved `daily_report_by_admin` has:
+   *
+   *     Daily report for {{1}} is attached.
+   *
+   * THE COUNT IS NOT NEGOTIABLE. Meta refuses the whole message when the
+   * parameters sent do not match the template's own count (#132000), so a
+   * template with a different number of variables needs the body built in
+   * `dailyReportWhatsApp.service` changed to match it — not merely this
+   * name repointed.
    *
    * Empty means no template has been approved yet, and the scheduled send
    * reports itself as not ready rather than attempting a message Meta would

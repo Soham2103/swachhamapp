@@ -13,7 +13,7 @@ import {
   DailySegment,
 } from './dailyReport.service';
 import { buildDailyReportPdf } from './dailyReportPdf.service';
-import { inrWhole } from './pdfTheme';
+import { dMonY } from './pdfTheme';
 
 /**
  * THE DAILY REPORT, SENT TO ONE WHATSAPP NUMBER.
@@ -288,22 +288,38 @@ export async function sendDailyReportNow(params: {
     const mediaId = await uploadMediaBuffer(pdf, 'application/pdf', filename);
 
     /*
-     * THE BODY PARAMETERS ARE THE TEMPLATE'S CONTRACT and are documented on
-     * `WHATSAPP_DAILY_REPORT_TEMPLATE` in env.ts, so the template approved
-     * at Meta is built to match. Meta rejects an empty text parameter, so
-     * every slot has something in it.
+     * THE BODY PARAMETER IS THE TEMPLATE'S CONTRACT.
+     *
+     * ONE parameter, because the approved template is
+     *
+     *     Daily report for {{1}} is attached.
+     *
+     * and Meta refuses the whole message on a parameter-count mismatch
+     * (#132000) — sending four to a one-variable template delivers nothing
+     * at all rather than delivering something imperfect.
+     *
+     * SO THE ONE SLOT CARRIES WHAT A READER NEEDS TO TELL TWO REPORTS
+     * APART: the period and the segment, as "07-Oct-2026 (B2B)". The chat
+     * list shows only this line, and "Daily report is attached" on three
+     * messages in a week is three identical messages. The order count and
+     * the total are not lost — they are on the first page of the PDF, and
+     * this sheet is read by opening it.
+     *
+     * Meta rejects an EMPTY text parameter, so the period falls back to the
+     * requested dates if the report somehow carries no label.
      */
+    const period = report.date
+      ? (params.from === params.to
+          ? dMonY(params.from)
+          : `${dMonY(params.from)} to ${dMonY(params.to)}`)
+      : `${params.from} to ${params.to}`;
+
     const result = await sendDocumentTemplate({
       to: recipient,
       templateName: config.WHATSAPP_DAILY_REPORT_TEMPLATE,
       mediaId,
       filename,
-      bodyParams: [
-        report.segment,
-        report.date || `${params.from} to ${params.to}`,
-        String(report.totals.order_count),
-        inrWhole(report.totals.total),
-      ],
+      bodyParams: [`${period} (${report.segment})`],
       label: `daily report ${report.segment} ${report.date}`,
     });
 
