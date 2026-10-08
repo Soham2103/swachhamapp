@@ -21,6 +21,10 @@ import {
   buildDailyReport, dailyReportFileName, resolveReportDate, resolveReportDateRange, resolveSegment,
 } from '../services/dailyReport.service';
 import { buildDailyReportPdf } from '../services/dailyReportPdf.service';
+import {
+  readiness, setRecipient, sendDailyReportNow,
+} from '../services/dailyReportWhatsApp.service';
+import { AuthenticatedRequest } from '../middleware/auth';
 
 const router: Router = express.Router();
 
@@ -492,6 +496,80 @@ router.get('/reports/daily.pdf', async (req: Request, res: Response, next: NextF
     );
     res.setHeader('Content-Length', String(pdf.length));
     res.end(pdf);
+  } catch (error) { next(error); }
+});
+
+/* ===================================================================
+ * WHO THE SCHEDULED DAILY REPORT GOES TO
+ *
+ *   GET  /reports/daily/whatsapp    the saved number and the setup status
+ *   PUT  /reports/daily/whatsapp    save or change it
+ *   POST /reports/daily/whatsapp/test   send the report now, to test it
+ *
+ * SUPER ADMIN ONLY, by construction rather than by a guard written here:
+ * this router is mounted inside `superAdmin.routes`, which has already
+ * applied `authenticate` and `authorize('SUPER_ADMIN')` — see the note at
+ * the top of this file.
+ *
+ * NO CREDENTIAL CROSSES THIS BOUNDARY. The status reports whether the
+ * server has WhatsApp credentials as a boolean; the token and the phone
+ * number id are never read here and never serialised.
+ * =================================================================== */
+
+router.get('/reports/daily/whatsapp', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const state = await readiness();
+    sendSuccess(res, state, state.status);
+  } catch (error) { next(error); }
+});
+
+/**
+ * Saves the recipient.
+ *
+ * The number is validated in `dailyReportWhatsApp.service`, which throws a
+ * 400 carrying the message the Super Admin should read — the same function
+ * the screen's own check calls, so the two cannot disagree about what is
+ * valid.
+ */
+router.put('/reports/daily/whatsapp', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const authReq = req as AuthenticatedRequest;
+    await setRecipient(req.body?.number ?? req.body?.whatsapp_number, authReq.user?.id ?? null);
+    // The full status back, not just the number: saving one may change what
+    // is still missing, and the screen should not have to ask again.
+    const state = await readiness();
+    sendSuccess(res, state, 'WhatsApp number saved.');
+  } catch (error) { next(error); }
+});
+
+/**
+ * Sends the report now, to the saved number.
+ *
+ * So a Super Admin can prove the whole chain — number, template, Meta
+ * credentials — without waiting for tomorrow morning. It sends YESTERDAY's
+ * report by default, which is what the schedule sends, so a successful test
+ * is evidence about the real thing rather than about a different document.
+ *
+ * 200 EVEN WHEN META REFUSES. The request succeeded; the send did not, and
+ * the reason belongs on screen rather than in a 500 the app renders as
+ * "something went wrong".
+ */
+router.post('/reports/daily/whatsapp/test', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { from, to } = resolveReportDateRange(req.query.from, req.query.to, req.query.date);
+    const state = await readiness();
+    const outcome = await sendDailyReportNow({
+      from,
+      to,
+      segment: req.query.segment ? resolveSegment(req.query.segment) : state.segment,
+    });
+    sendSuccess(
+      res,
+      outcome,
+      outcome.sent
+        ? `Sent to +${outcome.recipient}.`
+        : outcome.reason || 'The report could not be sent.'
+    );
   } catch (error) { next(error); }
 });
 

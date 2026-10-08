@@ -11,6 +11,7 @@ import { todayIST, formatLongDateIST } from '../../utils/istDates';
 import superAdminApi, { DailyReport, DailySegment } from '../../services/superAdminApi';
 import { extractErrorMessage } from '../../services/api';
 import ReportPdfActions from './ReportPdfActions';
+import DailyReportWhatsAppCard from './DailyReportWhatsAppCard';
 
 /**
  * Super Admin -> Reports -> DAILY REPORT.
@@ -207,6 +208,13 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
               />
               <Text style={sa.cardMeta}>The file is named {fileBase}.pdf.</Text>
             </View>
+
+            {/* ---- WHERE THE SCHEDULED COPY GOES ----
+                Below the manual actions, because this is a setting rather
+                than something an Admin does on every visit, and above the
+                rows so it is not buried under a long report. The four
+                actions above are untouched by it. */}
+            <DailyReportWhatsAppCard from={from} to={to} segment={segment} />
 
             {/* ---- THE ROWS, so the period can be read without opening a file ---- */}
             <Text style={[sa.label, { marginTop: SPACING.lg }]}>ON THE REPORT</Text>

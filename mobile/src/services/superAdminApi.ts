@@ -1261,6 +1261,36 @@ export interface DailyReport {
   supplier_state: string;
 }
 
+/**
+ * Whether the scheduled Daily Report can go out, and to whom.
+ *
+ * NOTHING HERE IS A SECRET. `whatsapp_configured` and `template_configured`
+ * say whether the SERVER has credentials and an approved template; the
+ * token and the phone number id are never sent to this app.
+ */
+export interface DailyReportWhatsAppStatus {
+  /** E.164 without the '+', or null when none is saved. */
+  recipient: string | null;
+  whatsapp_configured: boolean;
+  template_configured: boolean;
+  schedule_enabled: boolean;
+  /** HH:MM in business time. */
+  send_at: string;
+  segment: DailySegment;
+  /** True only when a scheduled send would actually go out. */
+  ready: boolean;
+  /** One sentence to show the Super Admin. Always set. */
+  status: string;
+}
+
+/** What came of a "send now". */
+export interface DailyReportWhatsAppSend {
+  sent: boolean;
+  reason: string | null;
+  recipient: string | null;
+  message_id: string | null;
+}
+
 /** Only the keys the chosen period actually uses, so no stray month on a FY. */
 function gstReportParams(q: GstReportQuery): Record<string, string> {
   const out: Record<string, string> = {
@@ -2317,6 +2347,53 @@ const superAdminApi = {
           segment: params.segment,
         },
       }
+    );
+    return res.data.data;
+  },
+
+  /**
+   * WHO THE SCHEDULED DAILY REPORT GOES TO.
+   *
+   * The status carries booleans for whether the SERVER has WhatsApp
+   * credentials and an approved template — never the credentials
+   * themselves, which stay in the server environment and are not reachable
+   * from this app by any route.
+   */
+  getDailyReportWhatsApp: async (): Promise<DailyReportWhatsAppStatus> => {
+    const res = await apiClient.get<ApiResponse<DailyReportWhatsAppStatus>>(
+      '/api/super-admin/reports/daily/whatsapp'
+    );
+    return res.data.data;
+  },
+
+  /**
+   * Saves the recipient, and returns the status as it stands afterwards.
+   *
+   * The server validates the number again and answers a bad one with a 400
+   * whose message is written for the Super Admin to read, so the screen
+   * shows what came back rather than inventing its own wording.
+   */
+  saveDailyReportWhatsApp: async (numberInput: string): Promise<DailyReportWhatsAppStatus> => {
+    const res = await apiClient.put<ApiResponse<DailyReportWhatsAppStatus>>(
+      '/api/super-admin/reports/daily/whatsapp',
+      { number: numberInput }
+    );
+    return res.data.data;
+  },
+
+  /**
+   * Sends the report now, to prove the chain works.
+   *
+   * Resolves even when Meta refuses — the outcome says what happened, which
+   * belongs on screen rather than in a thrown error.
+   */
+  sendDailyReportWhatsAppTest: async (
+    params: { from: string; to: string; segment: DailySegment }
+  ): Promise<DailyReportWhatsAppSend> => {
+    const res = await apiClient.post<ApiResponse<DailyReportWhatsAppSend>>(
+      '/api/super-admin/reports/daily/whatsapp/test',
+      null,
+      { params: { from: params.from, to: params.to, date: params.from, segment: params.segment } }
     );
     return res.data.data;
   },

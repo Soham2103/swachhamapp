@@ -10,6 +10,7 @@ import { rateLimiter } from './middleware/rateLimiter';
 import { errorHandler } from './middleware/errorHandler';
 import socketService from './services/socket.service';
 import { startAutoApprovalSweeper } from './services/orderAutoApproval.service';
+import { startDailyReportWhatsAppSchedule } from './services/dailyReportWhatsApp.service';
 
 // Routes
 import authRoutes from './routes/auth.routes';
@@ -216,6 +217,13 @@ server.listen(PORT, '0.0.0.0', () => {
    * inside, so it holds nothing open at shutdown.
    */
   startAutoApprovalSweeper();
+
+  /*
+   * The scheduled Daily Report. Started here for the same reason, and it
+   * does nothing at all unless DAILY_REPORT_WHATSAPP_ENABLED is on and a
+   * Super Admin has saved a recipient -- see the service.
+   */
+  startDailyReportWhatsAppSchedule();
 });
 
 // Graceful Shutdown

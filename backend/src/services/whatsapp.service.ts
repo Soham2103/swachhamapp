@@ -75,14 +75,30 @@ function describeGraphError(status: number, body: any): string {
  */
 export async function uploadMedia(absolutePath: string, mimeType: string): Promise<string> {
   const bytes = await fs.promises.readFile(absolutePath);
+  return uploadMediaBuffer(bytes, mimeType, path.basename(absolutePath));
+}
+
+/**
+ * The same upload, for bytes that were never a file.
+ *
+ * The Daily Report PDF is produced in memory and sent straight on. Writing
+ * it to a temporary file purely so `uploadMedia` could read it back would
+ * put a document containing every hotel's turnover onto the server's disk,
+ * where it would survive a crash between write and cleanup. Uploading the
+ * buffer keeps it in memory for the life of the request.
+ *
+ * `uploadMedia` is now a thin wrapper over this, so both paths send the
+ * identical multipart body to Meta.
+ */
+export async function uploadMediaBuffer(
+  bytes: Buffer,
+  mimeType: string,
+  filename: string
+): Promise<string> {
   const form = new FormData();
   form.append('messaging_product', 'whatsapp');
   form.append('type', mimeType);
-  form.append(
-    'file',
-    new Blob([new Uint8Array(bytes)], { type: mimeType }),
-    path.basename(absolutePath)
-  );
+  form.append('file', new Blob([new Uint8Array(bytes)], { type: mimeType }), filename);
 
   const response = await fetch(graphUrl('media'), {
     method: 'POST',
@@ -225,6 +241,99 @@ const MAX_CAPTION = 1024;
  * instead. One message per recipient either way; the fallback is only ever
  * reached when this one was NOT delivered.
  */
+/**
+ * Sends a template whose header is a DOCUMENT — a PDF, not a photo.
+ *
+ * The Daily Report is a multi-page table. `sendDefectDetailTemplate` above
+ * puts an IMAGE in the header, which is right for a photograph of a damaged
+ * towel and useless for a report: WhatsApp would show one flattened picture
+ * with no pages and nothing to save. A document header arrives as a file the
+ * recipient can open, forward and keep.
+ *
+ * SO IT IS A SEPARATE FUNCTION rather than a flag on that one. The two send
+ * different `header` parameter types to Meta and reference templates with
+ * different header formats — a template approved for IMAGE cannot carry a
+ * PDF — and collapsing them would hide that behind a boolean.
+ *
+ * `filename` IS WHAT THE RECIPIENT SEES and is worth passing deliberately:
+ * Meta shows it verbatim in the chat, so a report arrives as
+ * "daily-report-B2B-2026-10-08.pdf" rather than as the media id.
+ *
+ * Never throws — a failure comes back as `{ ok: false, error }`, the same
+ * contract every other sender here keeps, so a caller records what actually
+ * happened instead of assuming a send.
+ */
+export async function sendDocumentTemplate(params: {
+  to: string;
+  /** An APPROVED template name whose header format is DOCUMENT. */
+  templateName: string;
+  mediaId: string;
+  /** Shown to the recipient as the file's name. */
+  filename: string;
+  /** The body parameters, already in the template's own order. */
+  bodyParams: string[];
+  /** For the log line only. */
+  label: string;
+}): Promise<WhatsAppSendResult> {
+  if (!isWhatsAppConfigured()) {
+    return {
+      ok: false,
+      messageId: null,
+      error:
+        'WhatsApp is not configured on the server (WHATSAPP_PHONE_NUMBER_ID / WHATSAPP_ACCESS_TOKEN).',
+    };
+  }
+
+  try {
+    const payload = {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: params.to,
+      type: 'template',
+      template: {
+        name: params.templateName,
+        language: { code: config.WHATSAPP_TEMPLATE_LANG },
+        components: [
+          {
+            type: 'header',
+            parameters: [
+              { type: 'document', document: { id: params.mediaId, filename: params.filename } },
+            ],
+          },
+          {
+            type: 'body',
+            parameters: params.bodyParams.map((text) => ({ type: 'text', text })),
+          },
+        ],
+      },
+    };
+
+    const response = await fetch(graphUrl('messages'), {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.WHATSAPP_ACCESS_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const body: any = await response.json().catch(() => null);
+    if (!response.ok) {
+      const error = describeGraphError(response.status, body);
+      logger.warn(`[WhatsApp] document template send failed for ${params.label}: ${error}`);
+      return { ok: false, messageId: null, error };
+    }
+
+    const messageId = body?.messages?.[0]?.id ? String(body.messages[0].id) : null;
+    logger.info(`[WhatsApp] document template sent for ${params.label} (${messageId})`);
+    return { ok: true, messageId, error: null };
+  } catch (error: any) {
+    const message = error?.message || 'Unknown WhatsApp error';
+    logger.error(`[WhatsApp] document template send threw for ${params.label}: ${message}`);
+    return { ok: false, messageId: null, error: String(message).slice(0, 500) };
+  }
+}
+
 export async function sendImageWithCaption(params: {
   to: string;
   mediaId: string;

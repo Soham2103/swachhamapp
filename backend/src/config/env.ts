@@ -246,6 +246,46 @@ interface AppConfig {
   WHATSAPP_MANAGER_NUMBER: string;
   WHATSAPP_SUPER_ADMIN_NUMBER: string;
 
+  /**
+   * The approved template the scheduled Daily Report PDF is sent with.
+   *
+   * NAMED, NEVER DEFAULTED TO A GUESS — the same rule the defect templates
+   * follow. Its header format must be DOCUMENT (the report is a PDF, not a
+   * photograph), and its body takes four parameters in this order:
+   *
+   *   {{1}} report type — "B2B" or "B2C"
+   *   {{2}} the period the report covers
+   *   {{3}} how many orders are on it
+   *   {{4}} the total including tax
+   *
+   * Empty means no template has been approved yet, and the scheduled send
+   * reports itself as not ready rather than attempting a message Meta would
+   * reject.
+   */
+  WHATSAPP_DAILY_REPORT_TEMPLATE: string;
+  /**
+   * When the scheduled Daily Report goes out, as HH:MM in business time.
+   *
+   * It reports on the day that has just finished, so it runs after midnight
+   * rather than at the end of the working day.
+   */
+  DAILY_REPORT_WHATSAPP_SEND_AT: string;
+  /**
+   * Which report is sent on the schedule: B2B or B2C.
+   *
+   * One segment, because the approved template describes one report. The
+   * manual PDF actions on the screen are unchanged and still produce either.
+   */
+  DAILY_REPORT_WHATSAPP_SEGMENT: string;
+  /**
+   * Whether the scheduled send runs at all.
+   *
+   * OFF BY DEFAULT. A deployment that has not approved the template and
+   * saved a recipient should do nothing on a timer; switching this on is the
+   * deliberate act that starts it.
+   */
+  DAILY_REPORT_WHATSAPP_ENABLED: boolean;
+
   // --- Google Play reviewer access ---
   //
   // A SCOPED, DELIBERATE EXEMPTION, AND THE ONLY ONE. Every role in this app
@@ -469,6 +509,14 @@ const config: AppConfig = {
   // Optional: used only when no Manager / Super Admin account has one.
   WHATSAPP_MANAGER_NUMBER: optionalEnv('WHATSAPP_MANAGER_NUMBER', ''),
   WHATSAPP_SUPER_ADMIN_NUMBER: optionalEnv('WHATSAPP_SUPER_ADMIN_NUMBER', ''),
+
+  // The scheduled Daily Report. Empty template and disabled by default: see
+  // the interface above. The RECIPIENT is deliberately not here — a Super
+  // Admin sets it in the app and it lives in `app_settings`.
+  WHATSAPP_DAILY_REPORT_TEMPLATE: optionalEnv('WHATSAPP_DAILY_REPORT_TEMPLATE', ''),
+  DAILY_REPORT_WHATSAPP_SEND_AT: optionalEnv('DAILY_REPORT_WHATSAPP_SEND_AT', '07:00'),
+  DAILY_REPORT_WHATSAPP_SEGMENT: optionalEnv('DAILY_REPORT_WHATSAPP_SEGMENT', 'B2B'),
+  DAILY_REPORT_WHATSAPP_ENABLED: booleanEnv('DAILY_REPORT_WHATSAPP_ENABLED', false),
 
   // Both empty by default: the exemption ships OFF and is switched on only by
   // setting these in the deployment environment. See the interface above.
