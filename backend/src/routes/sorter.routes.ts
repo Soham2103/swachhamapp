@@ -46,6 +46,9 @@ import {
   ConfirmBatchInput,
 } from '../services/sorterBatch.service';
 import { sendSuccess } from '../utils/response';
+import { buildGatePass, gatePassFileName } from '../services/gatePass.service';
+import { buildGatePassPdf } from '../services/gatePassExport.service';
+import { reportableBusinesses } from '../services/kgReport.service';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth';
 import { AppError } from '../utils/appError';
 import { logger } from '../utils/logger';
@@ -934,6 +937,63 @@ router.patch('/machines/:id/status', async (req: Request, res: Response, next: N
     const authReq = req as AuthenticatedRequest;
     const machine = await updateMachineStatus(req.params.id, req.body?.status, authReq.user!.id);
     sendSuccess(res, machine, `${machine.name} is now ${machine.status}`);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ===================================================================
+ * GATE PASS — PDF ONLY
+ *
+ *   GET /api/sorter/gate-pass/businesses       who a pass can be made for
+ *   GET /api/sorter/gate-pass?businessId=&date=      the rows, for screen
+ *   GET /api/sorter/gate-pass.pdf?businessId=&date=  the document
+ *
+ * NO EXCEL ON THIS SIDE, by request: the Admin gets both formats, the
+ * Sorter gets the document they hand over at the gate. There is no .xlsx
+ * route here to find, rather than a hidden button.
+ *
+ * SORTING ROLES ONLY, by construction — `authorize('SORTER','SUPER_ADMIN')`
+ * at the top of this file covers everything below it.
+ *
+ * THE SAME `buildGatePass` THE ADMIN SIDE CALLS. One service decides what
+ * a gate pass says, so the Sorter's copy and the Admin's copy of the same
+ * business and day are the same document.
+ * =================================================================== */
+
+/** The businesses a pass can be made for — the picker's list. */
+router.get('/gate-pass/businesses', async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const businesses = await reportableBusinesses();
+    sendSuccess(res, businesses, `${businesses.length} business(es)`);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** The rows and the totals, so the screen can show them before exporting. */
+router.get('/gate-pass', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pass = await buildGatePass(req.query.businessId, req.query.date);
+    sendSuccess(
+      res,
+      pass,
+      `${pass.rows.length} item(s) for ${pass.establishment_name} on ${pass.date_label}.`
+    );
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** The document. `inline`, as every other PDF this app serves. */
+router.get('/gate-pass.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pass = await buildGatePass(req.query.businessId, req.query.date);
+    const pdf = await buildGatePassPdf(pass);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${gatePassFileName(pass, 'pdf')}"`);
+    res.setHeader('Content-Length', String(pdf.length));
+    res.end(pdf);
   } catch (error) {
     next(error);
   }

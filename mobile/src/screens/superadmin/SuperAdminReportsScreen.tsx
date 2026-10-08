@@ -78,6 +78,18 @@ export default function SuperAdminReportsScreen({ navigation }: any) {
           subtitle="Every business user, B2B and B2C, as a PDF or Excel"
           onPress={() => navigation.navigate('SuperAdminRegisteredUsers')}
         />
+
+        {/* GATE PASS: what one hotel is holding, rather than what anyone was
+            billed. It is an operational sheet signed at a gate, not an
+            accounting one, which is why it carries no money column and sits
+            beside the reports rather than inside any of them. The Sorter has
+            the same pass as a PDF; Excel is offered here only. */}
+        <ReportCard
+          icon="exit-outline"
+          title="GATE PASS"
+          subtitle="One business's linen in and out for a day, as a PDF or Excel"
+          onPress={() => navigation.navigate('SuperAdminGatePass')}
+        />
       </ScrollView>
     </SafeAreaView>
   );

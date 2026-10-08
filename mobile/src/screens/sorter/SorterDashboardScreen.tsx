@@ -233,6 +233,30 @@ export default function SorterDashboardScreen({ navigation }: any) {
           <Ionicons name="chevron-forward" size={24} color={COLORS.Primary} />
         </TouchableOpacity>
 
+        {/* GATE PASS. The sheet handed over at the gate: what one hotel is
+            holding, what came back today, what they are left with. PDF only
+            on this side — the Admin gets the worksheet as well. A fifth
+            button in the same shape as the four above; none of those
+            changed. */}
+        <TouchableOpacity
+          style={[styles.actionButton, styles.actionSecondary]}
+          onPress={() => navigation.navigate('SorterGatePassScreen')}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Gate Pass"
+        >
+          <View style={[styles.actionIcon, styles.actionIconSecondary]}>
+            <Ionicons name="exit-outline" size={26} color={COLORS.Primary} />
+          </View>
+          <View style={styles.actionTextBlock}>
+            <Text style={styles.actionTitleSecondary}>Gate Pass</Text>
+            <Text style={styles.actionCaptionSecondary}>
+              One business's linen in and out, as a PDF
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={24} color={COLORS.Primary} />
+        </TouchableOpacity>
+
         {error ? (
           <View style={styles.errorBlock}>
             <Text style={styles.errorText}>{error}</Text>

@@ -1284,6 +1284,45 @@ export interface DailyReportWhatsAppStatus {
   status: string;
 }
 
+/**
+ * THE GATE PASS: one business, one day.
+ *
+ * The same shape the Sorter side reads, because both sides call the same
+ * server service — see `gatePass.service.ts` for how each figure is
+ * derived. `remark` is always empty: it is written in by hand at the gate.
+ */
+export interface GatePassRow {
+  sr_no: number;
+  description: string;
+  opening_balance: number;
+  proceed_quantity: number;
+  /** Opening − Proceed. */
+  balanced_total: number;
+  soiled_received: number;
+  /** Balanced + Soiled. */
+  closing_balance: number;
+  remark: string;
+}
+
+export interface GatePass {
+  serial_number: string;
+  establishment_name: string;
+  legal_name: string | null;
+  business_id: string;
+  /** YYYY-MM-DD. */
+  date: string;
+  /** 08-10-2026, as the documents print it. */
+  date_label: string;
+  rows: GatePassRow[];
+  totals: {
+    opening_balance: number;
+    proceed_quantity: number;
+    balanced_total: number;
+    soiled_received: number;
+    closing_balance: number;
+  };
+}
+
 /** What came of a "send now". */
 export interface DailyReportWhatsAppSend {
   sent: boolean;
@@ -2398,6 +2437,36 @@ const superAdminApi = {
     );
     return res.data.data;
   },
+
+  /* ---- GATE PASS: one business, one day ---- */
+
+  /**
+   * The rows, so the screen can show the figures before a file is made.
+   *
+   * The business list comes from the KG report's own
+   * `/reports/kg/businesses`, which already lists every business with
+   * orders — a second endpoint returning the same list would be a second
+   * thing to keep in step.
+   */
+  getGatePass: async (params: { businessId: string; date: string }): Promise<GatePass> => {
+    const res = await apiClient.get<ApiResponse<GatePass>>(
+      '/api/super-admin/reports/gate-pass',
+      { params: { businessId: params.businessId, date: params.date } }
+    );
+    return res.data.data;
+  },
+
+  /** As a document. Downloaded with `FileSystem.downloadAsync`, as the other reports are. */
+  gatePassPdfUrl: (params: { businessId: string; date: string }): string =>
+    `${API_BASE_URL}/api/super-admin/reports/gate-pass.pdf`
+      + `?businessId=${encodeURIComponent(params.businessId)}`
+      + `&date=${encodeURIComponent(params.date)}`,
+
+  /** As a worksheet. Admin only — the Sorter side has no Excel route at all. */
+  gatePassXlsxUrl: (params: { businessId: string; date: string }): string =>
+    `${API_BASE_URL}/api/super-admin/reports/gate-pass.xlsx`
+      + `?businessId=${encodeURIComponent(params.businessId)}`
+      + `&date=${encodeURIComponent(params.date)}`,
 
   dailyReportPdfUrl: (params: DailyReportQuery): string => {
     const from = params.from || params.date || '';

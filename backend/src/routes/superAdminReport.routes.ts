@@ -24,6 +24,8 @@ import { buildDailyReportPdf } from '../services/dailyReportPdf.service';
 import {
   readiness, setRecipient, sendDailyReportNow,
 } from '../services/dailyReportWhatsApp.service';
+import { buildGatePass, gatePassFileName } from '../services/gatePass.service';
+import { buildGatePassPdf, buildGatePassXlsx } from '../services/gatePassExport.service';
 import { AuthenticatedRequest } from '../middleware/auth';
 
 const router: Router = express.Router();
@@ -573,6 +575,75 @@ router.post('/reports/daily/whatsapp/test', async (req: Request, res: Response, 
         ? `Sent to +${outcome.recipient}.`
         : outcome.reason || 'The report could not be sent.'
     );
+  } catch (error) { next(error); }
+});
+
+/* ===================================================================
+ * GATE PASS — one business, one day
+ *
+ *   /reports/gate-pass?businessId=&date=        the rows, for screen
+ *   /reports/gate-pass.pdf?businessId=&date=    the same, as a document
+ *   /reports/gate-pass.xlsx?businessId=&date=   the same, as a worksheet
+ *
+ * SUPER ADMIN ONLY, inherited from where this router is mounted. The
+ * Sorter has its own PDF-only route in `sorter.routes`, behind its own
+ * guard; both call the SAME `buildGatePass`, so the two sides cannot
+ * produce different figures for the same business and day.
+ *
+ * The business list the picker uses is `/reports/kg/businesses`, which
+ * already lists every business with orders.
+ *
+ * `date` defaults to today in business time when omitted.
+ * =================================================================== */
+
+/** The rows and the totals, so the screen can show them before exporting. */
+router.get('/reports/gate-pass', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pass = await buildGatePass(req.query.businessId, req.query.date);
+    sendSuccess(
+      res,
+      pass,
+      `${pass.rows.length} item(s) for ${pass.establishment_name} on ${pass.date_label}.`
+    );
+  } catch (error) { next(error); }
+});
+
+/**
+ * As a document.
+ *
+ * `inline`, for the reason the other report PDFs give: the app offers
+ * Open, Print, Share and Save from one downloaded file, and a viewer
+ * handed an attachment tends to jump straight to a save dialog.
+ */
+router.get('/reports/gate-pass.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pass = await buildGatePass(req.query.businessId, req.query.date);
+    const pdf = await buildGatePassPdf(pass);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${gatePassFileName(pass, 'pdf')}"`);
+    res.setHeader('Content-Length', String(pdf.length));
+    res.end(pdf);
+  } catch (error) { next(error); }
+});
+
+/**
+ * As a worksheet.
+ *
+ * `attachment` here and not `inline`: no mobile viewer renders a
+ * spreadsheet in place, so the only useful outcome is a saved file — the
+ * same choice the registered-user export makes.
+ */
+router.get('/reports/gate-pass.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const pass = await buildGatePass(req.query.businessId, req.query.date);
+    const book = buildGatePassXlsx(pass);
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${gatePassFileName(pass, 'xlsx')}"`);
+    res.setHeader('Content-Length', String(book.length));
+    res.end(book);
   } catch (error) { next(error); }
 });
 

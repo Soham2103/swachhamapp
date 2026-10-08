@@ -251,6 +251,7 @@ import SuperAdminTicketInsightScreen from '../screens/superadmin/SuperAdminTicke
 import SuperAdminGstReportScreen from '../screens/superadmin/SuperAdminGstReportScreen';
 import SuperAdminRegisteredUsersScreen from '../screens/superadmin/SuperAdminRegisteredUsersScreen';
 import SuperAdminDailyReportScreen from '../screens/superadmin/SuperAdminDailyReportScreen';
+import SuperAdminGatePassScreen from '../screens/superadmin/SuperAdminGatePassScreen';
 import SuperAdminEditBusinessScreen from '../screens/superadmin/SuperAdminEditBusinessScreen';
 import SuperAdminEditRequestScreen from '../screens/superadmin/SuperAdminEditRequestScreen';
 /* SuperAdminCreateBusinessScreen and SuperAdminCreateRiderScreen are gone.
@@ -777,7 +778,11 @@ function SuperAdminStack() {
       <Stack.Screen name="SorterOrderDetailsScreen" component={SorterOrderDetailsScreen} />
       <Stack.Screen name="SorterScanScreen" component={SorterScanScreen} />
       <Stack.Screen name="SorterDefectCaptureScreen" component={SorterDefectCaptureScreen} />
-      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
+      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
+      {/* Gate Pass, PDF only on this side -- see the screen. */}
+      <Stack.Screen name="SorterGatePassScreen">
+        {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
+      </Stack.Screen>
       <Stack.Screen
         name="SorterBatchDistributionScreen"
         component={SorterBatchDistributionScreen}
@@ -809,6 +814,13 @@ function SuperAdminStack() {
       <Stack.Screen
         name="SuperAdminDailyReport"
         component={SuperAdminDailyReportScreen}
+      />
+      {/* Gate Pass: the Admin's copy, with both formats. The Sorter's
+          entry below renders the SAME screen with role="SORTER", which is
+          what keeps one business's pass identical on both sides. */}
+      <Stack.Screen
+        name="SuperAdminGatePass"
+        component={SuperAdminGatePassScreen}
       />
       {/* Order Requests: the MANAGER'S OWN SCREEN, registered here too.
           The same component, so the request details and the acceptance
@@ -915,7 +927,11 @@ function SorterStack() {
       {/* Batch processing: eligibility -> proposed distribution -> confirmed
           batch -> batch barcode scan. Added alongside the routes above, which
           keep working exactly as they did. */}
-      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
+      <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
+      {/* Gate Pass, PDF only on this side -- see the screen. */}
+      <Stack.Screen name="SorterGatePassScreen">
+        {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
+      </Stack.Screen>
       <Stack.Screen
         name="SorterBatchDistributionScreen"
         component={SorterBatchDistributionScreen}

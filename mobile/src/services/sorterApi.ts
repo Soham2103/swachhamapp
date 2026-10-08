@@ -1,4 +1,6 @@
+import * as SecureStore from 'expo-secure-store';
 import apiClient from './api';
+import { API_BASE_URL } from '../constants/api';
 import { ApiResponse } from '../types';
 
 /**
@@ -781,6 +783,84 @@ export const sorterApi = {
     >(`/api/sorter/orders/${orderId}/pdf`);
     return response.data;
   },
+
+  /* ===================================================================
+   * GATE PASS — PDF ONLY ON THIS SIDE
+   *
+   * The Admin gets PDF and Excel; the Sorter gets the document they hand
+   * over at the gate. There is deliberately no xlsx method here and no
+   * xlsx route on the server for this role to call.
+   *
+   * The figures come from the SAME server service the Admin side uses, so
+   * the two copies of one business's pass cannot disagree.
+   * =================================================================== */
+
+  /** The businesses a pass can be made for. */
+  getGatePassBusinesses: async (): Promise<GatePassBusiness[]> => {
+    const res = await apiClient.get<ApiResponse<GatePassBusiness[]>>(
+      '/api/sorter/gate-pass/businesses'
+    );
+    return res.data.data;
+  },
+
+  /** The rows, so the screen can show the figures before making a file. */
+  getGatePass: async (params: { businessId: string; date: string }): Promise<SorterGatePass> => {
+    const res = await apiClient.get<ApiResponse<SorterGatePass>>(
+      '/api/sorter/gate-pass',
+      { params: { businessId: params.businessId, date: params.date } }
+    );
+    return res.data.data;
+  },
+
+  /** The document's URL. Fetched with `FileSystem.downloadAsync`, which
+      makes its own request, so the bearer token is attached separately. */
+  gatePassPdfUrl: (params: { businessId: string; date: string }): string =>
+    `${API_BASE_URL}/api/sorter/gate-pass.pdf`
+      + `?businessId=${encodeURIComponent(params.businessId)}`
+      + `&date=${encodeURIComponent(params.date)}`,
+
+  /** The bearer token, for the download above. */
+  authHeader: async (): Promise<Record<string, string>> => {
+    const token = await SecureStore.getItemAsync('swachham_access_token');
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  },
 };
+
+/** One row of the picker. */
+export interface GatePassBusiness {
+  id: string;
+  name: string;
+  orders: number;
+  total_kg: number;
+}
+
+/** One line of the pass. See `gatePass.service.ts` for the arithmetic. */
+export interface SorterGatePassRow {
+  sr_no: number;
+  description: string;
+  opening_balance: number;
+  proceed_quantity: number;
+  balanced_total: number;
+  soiled_received: number;
+  closing_balance: number;
+  remark: string;
+}
+
+export interface SorterGatePass {
+  serial_number: string;
+  establishment_name: string;
+  legal_name: string | null;
+  business_id: string;
+  date: string;
+  date_label: string;
+  rows: SorterGatePassRow[];
+  totals: {
+    opening_balance: number;
+    proceed_quantity: number;
+    balanced_total: number;
+    soiled_received: number;
+    closing_balance: number;
+  };
+}
 
 export default sorterApi;
