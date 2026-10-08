@@ -401,6 +401,10 @@ export interface SorterOrderDetail extends SorterOrderSummary {
   dispatched_quantity: number;
   remaining_quantity: number;
   /** Part of the order has been dispatched and part has not. */
+  /**
+   * Part of the order has been dispatched and part has not — so the only
+   * forward step is Send Remaining Items.
+   */
   has_remaining_items: boolean;
 }
 
@@ -630,6 +634,30 @@ async function listOrders(
   return { orders, counts, business_date: targetDate ?? null };
 }
 
+/**
+ * Whether the Sorter has already sent part of this order out.
+ *
+ * Read from the order's own history (the row every Sorter dispatch writes,
+ * inside its transaction) and from any delivery job, so it is right even on
+ * a database where migration 083's per-item dispatched quantities are not
+ * there yet. Used so the first "Send Ready Items" can only ever happen once.
+ */
+async function sorterDispatchedBefore(orderId: string, connection?: any): Promise<boolean> {
+  const sql = `SELECT
+      (SELECT COUNT(*) FROM order_status_history h
+        WHERE h.order_id = ? AND h.order_item_id IS NULL
+          AND (h.notes = 'Marked out_for_delivery by sorter'
+               OR h.notes LIKE 'Remaining items sent by sorter%')) +
+      (SELECT COUNT(*) FROM rider_jobs j
+        WHERE j.order_id = ? AND j.job_type = 'DELIVERY') AS n`;
+  if (connection) {
+    const [rows]: any = await connection.execute(sql, [orderId, orderId]);
+    return Number(rows[0]?.n || 0) > 0;
+  }
+  const result = await query<any>(sql, [orderId, orderId]);
+  return Number(result.rows[0]?.n || 0) > 0;
+}
+
 async function getOrderById(orderId: string): Promise<SorterOrderDetail> {
   const result = await query<any>(`${ORDER_SELECT} WHERE o.id = ?`, [orderId]);
   const row = result.rows[0];
@@ -761,8 +789,11 @@ async function getOrderById(orderId: string): Promise<SorterOrderDetail> {
      * what offers "Send Remaining Items" on the Sorter's order screen.
      */
     has_remaining_items:
-      items.some((item) => item.dispatched_quantity > 0) &&
-      items.some((item) => item.remaining_quantity > 0),
+      (items.some((item) => item.dispatched_quantity > 0) &&
+        items.some((item) => item.remaining_quantity > 0)) ||
+      // Already sent once and still part-finished: the only forward step
+      // left is Send Remaining Items, never a second Send Ready Items.
+      (String(row.status) === 'PARTIALLY_COMPLETED' && (await sorterDispatchedBefore(orderId))),
   };
 }
 
@@ -1027,6 +1058,20 @@ async function updateStatus(
         const sendable = Math.max(0, ordered - pendingNow - dispatchedBefore);
         return { id: String(r.id), name: r.service_name, ordered, dispatchedBefore, sendable };
       });
+      /*
+       * NEVER THE SAME PIECES TWICE. Without migration 083 there is no record
+       * of which pieces went, so a second dispatch of an order that was
+       * already sent once would send its ready pieces again. Refused, with
+       * the fix named, instead of duplicating the delivery.
+       */
+      if (!sentByLine && (await sorterDispatchedBefore(orderId, connection))) {
+        throw new AppError(
+          'The ready items of this order were already sent. To send the remaining items, the ' +
+            'database update (migration 083) must be applied first: run "npm run migrate" in the ' +
+            'backend folder.',
+          409
+        );
+      }
       const anyBefore = lines.some((l: any) => l.dispatchedBefore > 0);
       sentNow = lines.reduce((sum: number, l: any) => sum + l.sendable, 0);
       if (sentNow === 0) {

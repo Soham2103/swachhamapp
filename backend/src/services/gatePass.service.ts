@@ -15,11 +15,17 @@ import { AppError } from '../utils/appError';
  *   Opening Balance   the quantity on that item in the business's
  *                     IMMEDIATELY PREVIOUS order — the last one before the
  *                     report date that carried the item at all.
- *   Proceed Quantity  how much of that previous order's line was actually
- *                     dispatched (quantity less anything still held back).
+ *   Proceed Quantity  how much of that previous order's line was ACTUALLY
+ *                     SENT OUT from the facility — the pieces recorded as
+ *                     dispatched (`order_items.dispatched_quantity`, every
+ *                     Send Ready / Send Remaining batch added up). Pieces
+ *                     still pending, or finished but not yet sent, are not
+ *                     counted. Never more than the Opening Balance.
  *   Balanced Total    Opening - Proceed: what was left with the hotel.
  *   Soiled Received   the quantity of that item in the business's order(s)
- *                     ON the report date — the dirty linen just collected.
+ *                     that REACHED THE FACILITY on the report date — see
+ *                     `arrivalSql`. An order placed but not yet delivered
+ *                     to the facility is not counted yet.
  *   Closing Balance   Balanced Total + Soiled Received.
  *
  *     17 opening - 15 proceeded = 2 balanced, + 20 soiled = 22 closing.
@@ -39,6 +45,44 @@ import { AppError } from '../utils/appError';
  */
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * WHEN AN ORDER REACHED THE FACILITY, as an SQL expression for alias `o`.
+ *
+ * The earlier of:
+ *   - the rider dropping the collected pickup at the facility (the PICKUP
+ *     job's `completed_at`, written by the facility drop-off), and
+ *   - the Sorter checking the order in (`accepted_at`, the moment it
+ *     becomes Received at Facility),
+ * whichever exists. A backdated / direct-entry order is recorded as already
+ * received on the day it was entered for, so its `created_at` is used.
+ *
+ * NULL when none of these has happened: the linen has not arrived, so it is not
+ * on the gate pass yet. Every date filter below uses this, so the Soiled
+ * Received day and the Opening Balance look-back can never count the same
+ * order twice.
+ */
+function arrivalSql(o: string): string {
+  const pickup = `(SELECT MIN(rj.completed_at) FROM rider_jobs rj
+                    WHERE rj.order_id = ${o}.id AND rj.job_type = 'PICKUP'
+                      AND rj.status = 'COMPLETED')`;
+  // Past the facility already but with no arrival recorded (older orders,
+  // from before these timestamps were kept): its order date stands in, so
+  // the opening-balance history is not lost.
+  const pastFacility = `${o}.status IN ('RECEIVED_AT_FACILITY','SORTING','WASHING','DRYING',
+      'IRONING','QUALITY_CHECK','READY_FOR_DELIVERY','PARTIALLY_COMPLETED',
+      'DELIVERY_ASSIGNED','OUT_FOR_DELIVERY','DELIVERED','COMPLETED')`;
+  return `(CASE WHEN COALESCE(${o}.is_backdated, FALSE) THEN ${o}.created_at
+               ELSE COALESCE(
+                 LEAST(COALESCE(${pickup}, ${o}.accepted_at),
+                       COALESCE(${o}.accepted_at, ${pickup})),
+                 CASE WHEN ${pastFacility} THEN ${o}.created_at END
+               ) END)`;
+}
+
+/** The business-time calendar day an order reached the facility. */
+const arrivalDaySql = (o: string) =>
+  `DATE(CONVERT_TZ(${arrivalSql(o)}, @@session.time_zone, ?))`;
 
 /** One line of the gate pass. */
 export interface GatePassRow {
@@ -144,8 +188,9 @@ export async function buildGatePass(
   /*
    * ---- WHAT CAME IN ON THE DAY: Soiled Received ----
    *
-   * Summed per item across every order the business placed that day, so a
-   * hotel that sent two collections gets one line per item rather than two.
+   * Summed per item across every order of the business that REACHED THE
+   * FACILITY that day (see `arrivalSql`), so a hotel that sent two
+   * collections gets one line per item rather than two.
    * Cancelled orders are excluded — nothing was collected for an order that
    * never happened — which is the same rule every other report here uses.
    */
@@ -157,7 +202,7 @@ export async function buildGatePass(
        JOIN business_users bu ON bu.id = o.business_user_id
       WHERE bu.business_id = ?
         AND o.status <> 'CANCELLED'
-        AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) = ?
+        AND ${arrivalDaySql('o')} = ?
       GROUP BY oi.service_name
       ORDER BY oi.service_name ASC`,
     [businessId, config.BUSINESS_TZ_OFFSET, date]
@@ -179,20 +224,28 @@ export async function buildGatePass(
    * gate pass and the Sorter's own screens cannot disagree about what was
    * dispatched.
    *
-   * STRICTLY BEFORE THE REPORT DATE. An order placed on the day is today's
-   * collection, not the previous balance, and letting it answer both would
+   * STRICTLY BEFORE THE REPORT DATE, by facility arrival (`arrivalSql`). An
+   * order that reached the facility on the day is today's collection, not
+   * the previous balance, and letting it answer both would
    * count the same linen twice.
    */
-  const previousRows = await query<any>(
-    `SELECT oi.service_name AS description,
+  /*
+   * PROCEED = WHAT WAS ACTUALLY SENT. `dispatched_quantity` (migration 083)
+   * is what the Sorter's dispatches recorded for the line, capped at the
+   * opening balance so the balanced total never goes negative. Until that
+   * migration is applied the column does not exist, and the old figure —
+   * quantity less what is still held — is used instead (see the fallback
+   * below), so the gate pass keeps working either way.
+   */
+  const previousSql = (proceedExpr: string) => `SELECT oi.service_name AS description,
             oi.quantity AS opening_balance,
-            GREATEST(oi.quantity - COALESCE(oi.pending_quantity, 0), 0) AS proceed_quantity
+            ${proceedExpr} AS proceed_quantity
        FROM order_items oi
        JOIN orders o ON o.id = oi.order_id
        JOIN business_users bu ON bu.id = o.business_user_id
       WHERE bu.business_id = ?
         AND o.status <> 'CANCELLED'
-        AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) < ?
+        AND ${arrivalDaySql('o')} < ?
         AND oi.id = (
           SELECT oi2.id
             FROM order_items oi2
@@ -201,15 +254,30 @@ export async function buildGatePass(
            WHERE bu2.business_id = bu.business_id
              AND oi2.service_name = oi.service_name
              AND o2.status <> 'CANCELLED'
-             AND DATE(CONVERT_TZ(o2.created_at, @@session.time_zone, ?)) < ?
-           ORDER BY o2.created_at DESC, oi2.id DESC
+             AND ${arrivalDaySql('o2')} < ?
+           ORDER BY ${arrivalSql('o2')} DESC, oi2.id DESC
            LIMIT 1
-        )`,
-    [
-      businessId, config.BUSINESS_TZ_OFFSET, date,
-      config.BUSINESS_TZ_OFFSET, date,
-    ]
-  );
+        )`;
+  const previousParams = [
+    businessId, config.BUSINESS_TZ_OFFSET, date,
+    config.BUSINESS_TZ_OFFSET, date,
+  ];
+  let previousRows: any;
+  try {
+    previousRows = await query<any>(
+      previousSql(
+        `GREATEST(LEAST(COALESCE(oi.dispatched_quantity, 0), oi.quantity), 0)`
+      ),
+      previousParams
+    );
+  } catch (error: any) {
+    // Migration 083 not applied yet: no per-line dispatch record exists.
+    if (error?.code !== 'ER_BAD_FIELD_ERROR' && error?.errno !== 1054) throw error;
+    previousRows = await query<any>(
+      previousSql(`GREATEST(oi.quantity - COALESCE(oi.pending_quantity, 0), 0)`),
+      previousParams
+    );
+  }
 
   const previous = new Map<string, { opening: number; proceed: number }>();
   for (const r of previousRows.rows) {
@@ -273,12 +341,12 @@ export async function buildGatePass(
     }
   );
 
-  /* How many orders the business placed that day — part of the serial. */
+  /* How many of the business's orders reached the facility that day — part of the serial. */
   const orderCount = await query<any>(
     `SELECT COUNT(*) AS n
        FROM orders o JOIN business_users bu ON bu.id = o.business_user_id
       WHERE bu.business_id = ? AND o.status <> 'CANCELLED'
-        AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) = ?`,
+        AND ${arrivalDaySql('o')} = ?`,
     [businessId, config.BUSINESS_TZ_OFFSET, date]
   );
 

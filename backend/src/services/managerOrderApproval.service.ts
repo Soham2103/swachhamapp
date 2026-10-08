@@ -1,5 +1,4 @@
 import { query, getClient } from '../config/database';
-import { config } from '../config/env';
 import { AppError } from '../utils/appError';
 import { logger } from '../utils/logger';
 import socketService from './socket.service';
@@ -262,10 +261,15 @@ const RESCHEDULABLE_STATUSES = ['ORDER_PLACED', 'PICKUP_SCHEDULED', 'PICKUP_ASSI
  * offered and what is allowed cannot drift apart. Expects `orders o` and
  * `pickups pk` in scope, and ONE bound value: the business timezone offset.
  */
+/*
+ * RESCHEDULABLE AT ANY TIME UNTIL COLLECTED. The time condition (2) above
+ * was removed at the business's request: a Manager or Super Admin can move
+ * a pickup whose scheduled time has passed — the rider did not come, the
+ * hotel asked for later — for as long as it has not been picked up. Only
+ * condition (1) remains, and the fragment no longer takes a bound value.
+ */
 const STILL_RESCHEDULABLE_SQL = `
-  (pk.order_id IS NULL OR (COALESCE(pk.status, '') <> 'COMPLETED' AND pk.picked_up_at IS NULL))
-  AND TIMESTAMP(o.assigned_pickup_date, COALESCE(o.assigned_pickup_time, '23:59:59'))
-      >= DATE_FORMAT(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', ?), '%Y-%m-%d %H:%i:00')`;
+  (pk.order_id IS NULL OR (COALESCE(pk.status, '') <> 'COMPLETED' AND pk.picked_up_at IS NULL))`;
 
 /**
  * Accepted orders whose collection has not happened yet, soonest first.
@@ -315,11 +319,11 @@ export async function listScheduledOrders(): Promise<PendingOrderRow[]> {
        LEFT JOIN customer_addresses ca ON ca.id = o.address_id
       WHERE o.assigned_pickup_date IS NOT NULL
         AND o.status IN (${RESCHEDULABLE_STATUSES.map(() => '?').join(',')})
-        -- Not picked up, and not past its pickup time. See STILL_RESCHEDULABLE_SQL.
+        -- Not picked up yet. See STILL_RESCHEDULABLE_SQL.
         AND ${STILL_RESCHEDULABLE_SQL}
       ORDER BY o.assigned_pickup_date ASC, o.assigned_pickup_time ASC, o.id ASC
       LIMIT 100`,
-    [...RESCHEDULABLE_STATUSES, config.BUSINESS_TZ_OFFSET]
+    [...RESCHEDULABLE_STATUSES]
   );
 
   return result.rows.map((row) => ({
@@ -759,14 +763,14 @@ export async function reschedulePickup(
          FROM orders o
          LEFT JOIN pickups pk ON pk.order_id = o.id
         WHERE o.id = ?`,
-      [config.BUSINESS_TZ_OFFSET, id]
+      [id]
     );
     const check = eligibility[0];
     if (check && Number(check.has_schedule) === 1 && Number(check.still_reschedulable) !== 1) {
       throw new AppError(
         Number(check.picked_up) === 1
           ? 'This order has already been picked up by a rider, so its pickup can no longer be changed.'
-          : 'The scheduled pickup time for this order has passed, so it can no longer be rescheduled.',
+          : 'This order can no longer be rescheduled.',
         409
       );
     }

@@ -323,7 +323,11 @@ export interface SorterOrderDetail extends SorterOrderSummary {
   /** Pieces already dispatched, and pieces not yet dispatched. */
   dispatched_quantity?: number;
   remaining_quantity?: number;
-  /** Part of the order has been dispatched and part has not. */
+  /**
+   * Part of the order has been dispatched and part has not (or it was
+   * already sent once and is still part-finished): the forward step is
+   * Send Remaining Items, never a second Send Ready Items.
+   */
   has_remaining_items?: boolean;
 }
 

@@ -543,15 +543,12 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
   const isScheduledTab = tab === 'SCHEDULED';
 
   /*
-   * On the Scheduled tab, only pickups still ahead of us, against the same
-   * `todayKey`/`nowMinutes` the picker uses above. The pending tabs are shown
-   * exactly as they come back.
+   * EVERY ACCEPTED, NOT-YET-COLLECTED ORDER stays on the Scheduled tab, so a
+   * Manager or Super Admin can reschedule it at any time — including after
+   * its pickup time has passed. Those are marked "Pickup time passed" on
+   * their card instead of being hidden.
    */
-  const visibleRows = isScheduledTab
-    ? rows.filter((row) =>
-        pickupStillAhead(row.assigned_pickup_date, row.assigned_pickup_time, todayKey, nowMinutes)
-      )
-    : rows;
+  const visibleRows = rows;
 
   return (
     <SafeAreaView style={sa.container} edges={['top']}>
@@ -727,6 +724,16 @@ export default function ManagerOrderRequestsScreen({ navigation, route }: any) {
                         title="Pickup Scheduled"
                         variant="plain"
                       />
+                      {!pickupStillAhead(
+                        row.assigned_pickup_date,
+                        row.assigned_pickup_time,
+                        todayKey,
+                        nowMinutes
+                      ) ? (
+                        <Text style={{ color: COLORS.Error, fontWeight: '700', marginTop: 4 }}>
+                          Pickup time passed — not collected yet. You can reschedule it.
+                        </Text>
+                      ) : null}
 
                       {open ? (
                         <>

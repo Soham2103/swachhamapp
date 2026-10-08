@@ -270,7 +270,7 @@ export default function SuperAdminGatePassScreen({ navigation, role = 'ADMIN' }:
             {pass.rows.length === 0 ? (
               <Text style={sa.cardMeta}>
                 Nothing was received from {pass.establishment_name} on{' '}
-                {formatLongDateIST(date)}, and nothing is outstanding from an earlier order.
+                {formatLongDateIST(date)}.
               </Text>
             ) : (
               <>

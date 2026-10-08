@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -7,55 +7,51 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   ScrollView,
+  TextInput,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, BORDER_RADIUS } from '../../constants/theme';
 import { SorterOrderItem } from '../../services/sorterApi';
 
 /**
- * DISPATCH REMAINING ITEMS — the release half of the pending workflow.
+ * SEND REMAINING ITEMS — the release half of the pending workflow.
  *
- * `PendingItemsModal` is the other half and is untouched: it is where the
- * Sorter HOLDS pieces back, as a quantity, at the moment an order is
- * finished. This is where those held pieces are later let go, one line at a
- * time, as each becomes ready.
+ * `PendingItemsModal` is the other half: it is where the Sorter HOLDS pieces
+ * back, as a quantity, when an order is marked ready. This is where those
+ * pieces are later sent out.
  *
- * WHY A TICK HERE AND A QUANTITY THERE. Holding needs a number -- "two stay,
- * three go" -- which is why the other modal replaced a checkbox list.
- * Releasing does not: a line is either still being worked on or it is
- * finished, and a partially-released line would mean splitting one hold into
- * two, which nothing downstream models. So this is a tick, and ticking a
- * line releases ALL of its held pieces.
+ * A QUANTITY PER ITEM, NOT A TICK. For every item that still has pieces at
+ * the facility, the Sorter enters how many pieces go out THIS time — from 0
+ * up to what is left of that item. Whatever is not sent stays pending on
+ * the same order for a later Send Remaining Items. The field starts at the
+ * pieces already finished and waiting (not pending), so pressing Send
+ * without changing anything sends exactly those.
  *
- * Ticking a line releases its held pieces; the screen then runs the
- * order's dispatch step, which sends only what has not gone already.
- */
-
-/*
- * SEND REMAINING ITEMS.
- *
- * The sheet now finishes the job rather than stopping at a release: the
- * ticked pending lines are released AND the order's existing dispatch step
- * (`out_for_delivery`) is run, which on the server sends only the pieces no
- * earlier dispatch took. Lines already dispatched are shown for reference
- * and are never sent again.
+ * Pieces dispatched earlier are shown for reference only and can never be
+ * sent again — the server enforces that as well.
  */
 
 /** Pieces of a line not yet dispatched (falls back to all of it on an older server). */
 export const remainingOf = (item: SorterOrderItem) =>
   item.remaining_quantity ?? Math.max(0, item.original_quantity - (item.dispatched_quantity ?? 0));
-/** Of those, the pieces already released and ready to go without a tick. */
+/** Of those, the pieces already released and ready to go. */
 export const readyToSendOf = (item: SorterOrderItem) =>
   Math.max(0, remainingOf(item) - (item.pending_quantity || 0));
+
+/** One line of the plan: how many pieces of this item go out now. */
+export interface SendPlanLine {
+  orderItemId: string;
+  sendQuantity: number;
+}
 
 interface Props {
   visible: boolean;
   orderNumber: string;
-  /** Every line of the order. Held ones are picked out here. */
+  /** Every line of the order. */
   items: SorterOrderItem[];
   busy: boolean;
-  /** Called with the order_item ids the Sorter ticked. */
-  onDispatch: (orderItemIds: string[]) => void;
+  /** Called with the quantity to send for every line that still has pieces left. */
+  onDispatch: (plan: SendPlanLine[]) => void;
   onClose: () => void;
 }
 
@@ -67,39 +63,53 @@ export default function DispatchRemainingItemsModal({
   onDispatch,
   onClose,
 }: Props) {
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-
-  // The two halves of the order, derived from the server's own figures so
-  // this screen never has an opinion the database does not share.
-  const remaining = useMemo(() => items.filter((i) => i.pending_quantity > 0), [items]);
-  // Already sent by an earlier dispatch of this order.
+  // Lines with something still at the facility, and lines already sent.
+  const open = useMemo(() => items.filter((i) => remainingOf(i) > 0), [items]);
   const dispatched = useMemo(() => items.filter((i) => (i.dispatched_quantity ?? 0) > 0), [items]);
-  // Released (or never held) but not yet sent: these go with this dispatch.
-  const readyToSend = useMemo(() => items.filter((i) => readyToSendOf(i) > 0), [items]);
 
-  const toggle = (id: string) => {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
+  /** What the Sorter typed, per line, as text so a cleared field stays cleared. */
+  const [entered, setEntered] = useState<Record<string, string>>({});
+
+  // Every time the sheet opens (or the order reloads), start from the pieces
+  // already finished and waiting.
+  useEffect(() => {
+    if (!visible) return;
+    const seeded: Record<string, string> = {};
+    for (const item of open) seeded[item.id] = String(readyToSendOf(item));
+    setEntered(seeded);
+  }, [visible, open]);
+
+  const rows = open.map((item) => {
+    const max = remainingOf(item);
+    const raw = (entered[item.id] ?? '0').trim();
+    let error: string | null = null;
+    let send = 0;
+    if (raw === '') {
+      send = 0;
+    } else if (!/^\d+$/.test(raw)) {
+      error = 'Whole pieces only.';
+    } else {
+      send = Number(raw);
+      if (send > max) error = `Only ${max} piece(s) of this item are left to send.`;
+    }
+    return { item, max, raw, send: error ? 0 : send, error, stays: error ? max : max - send };
+  });
+
+  const hasError = rows.some((r) => r.error);
+  const totalSend = rows.reduce((sum, r) => sum + r.send, 0);
+  const totalStays = rows.reduce((sum, r) => sum + r.stays, 0);
+  const canDispatch = !busy && !hasError && totalSend > 0;
 
   const close = () => {
     if (busy) return;
-    setSelected(new Set());
     onClose();
   };
-
-  const canDispatch = (selected.size > 0 || readyToSend.length > 0) && !busy;
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
       <View style={styles.backdrop}>
         <View style={styles.sheet}>
           <View style={styles.header}>
-            {/* A modal, so back is a close -- the routing is not touched. */}
             <TouchableOpacity onPress={close} style={styles.headerBtn} disabled={busy}>
               <Ionicons name="arrow-back" size={22} color={busy ? COLORS.TextSecondary : COLORS.Primary} />
             </TouchableOpacity>
@@ -125,72 +135,69 @@ export default function DispatchRemainingItemsModal({
               </>
             ) : null}
 
-            {readyToSend.length > 0 ? (
+            <Text style={styles.sectionTitle}>Send Now</Text>
+            {open.length === 0 ? (
+              <Text style={styles.empty}>Every piece of this order has already been dispatched.</Text>
+            ) : (
               <>
-                <Text style={styles.sectionTitle}>Ready to Send</Text>
-                {readyToSend.map((item) => (
-                  <View key={item.id} style={styles.doneRow}>
-                    <Ionicons name="arrow-forward-circle" size={18} color={COLORS.Primary} />
-                    <Text style={styles.doneText} numberOfLines={2}>
-                      {item.item_name}
-                    </Text>
-                    <Text style={styles.doneQty}>{readyToSendOf(item)}</Text>
+                <Text style={styles.help}>
+                  Enter how many pieces of each item are going out this time. Anything not sent
+                  stays pending on this order.
+                </Text>
+                <View style={styles.headRow}>
+                  <Text style={[styles.headCell, styles.colName]}>Item</Text>
+                  <Text style={[styles.headCell, styles.colNum]}>Left</Text>
+                  <Text style={[styles.headCell, styles.colNum]}>Send</Text>
+                  <Text style={[styles.headCell, styles.colNum]}>Stays</Text>
+                </View>
+                {rows.map((r) => (
+                  <View key={r.item.id}>
+                    <View style={styles.row}>
+                      <View style={styles.colName}>
+                        <Text style={styles.rowName} numberOfLines={2}>{r.item.item_name}</Text>
+                        {(r.item.pending_quantity || 0) > 0 ? (
+                          <Text style={styles.rowMeta}>{r.item.pending_quantity} pending</Text>
+                        ) : null}
+                      </View>
+                      <Text style={[styles.num, styles.colNum]}>{r.max}</Text>
+                      <TextInput
+                        style={[styles.input, styles.colNum, r.error ? styles.inputError : null]}
+                        value={r.raw}
+                        onChangeText={(next) =>
+                          setEntered((current) => ({ ...current, [r.item.id]: next }))
+                        }
+                        keyboardType="number-pad"
+                        selectTextOnFocus
+                        editable={!busy}
+                        accessibilityLabel={`Pieces of ${r.item.item_name} to send now`}
+                      />
+                      <Text style={[styles.num, styles.colNum, r.stays > 0 && styles.stays]}>
+                        {r.stays}
+                      </Text>
+                    </View>
+                    {r.error ? <Text style={styles.error}>{r.error}</Text> : null}
                   </View>
                 ))}
               </>
-            ) : null}
-
-            <Text style={styles.sectionTitle}>Pending Items</Text>
-            {remaining.length === 0 ? (
-              <Text style={styles.empty}>
-                Nothing is being held on this order. The items above go out with this dispatch.
-              </Text>
-            ) : (
-              remaining.map((item) => {
-                const isSelected = selected.has(item.id);
-                return (
-                  <TouchableOpacity
-                    key={item.id}
-                    style={[styles.row, isSelected && styles.rowSelected]}
-                    onPress={() => toggle(item.id)}
-                    disabled={busy}
-                    activeOpacity={0.75}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: isSelected }}
-                    accessibilityLabel={`${item.item_name}, ${item.pending_quantity} held`}
-                  >
-                    <Ionicons
-                      name={isSelected ? 'checkbox' : 'square-outline'}
-                      size={20}
-                      color={isSelected ? COLORS.Primary : COLORS.TextSecondary}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.rowName} numberOfLines={2}>{item.item_name}</Text>
-                      <Text style={styles.rowMeta}>
-                        {item.pending_quantity} of {item.original_quantity} pending — tick when completed
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })
             )}
           </ScrollView>
 
           <View style={styles.footer}>
             <Text style={styles.footerCount}>
-              {selected.size} of {remaining.length} pending item(s) ticked
-              {readyToSend.length > 0 ? ` · ${readyToSend.length} item(s) ready to send` : ''}
+              {totalSend} piece(s) to send · {totalStays} stay pending
             </Text>
             <TouchableOpacity
               style={[styles.dispatchBtn, !canDispatch && styles.dispatchBtnDisabled]}
               disabled={!canDispatch}
-              onPress={() => onDispatch(Array.from(selected))}
+              onPress={() =>
+                onDispatch(rows.map((r) => ({ orderItemId: r.item.id, sendQuantity: r.send })))
+              }
               activeOpacity={0.85}
             >
               {busy ? (
                 <ActivityIndicator color={COLORS.Surface} />
               ) : (
-                <Text style={styles.dispatchText}>SEND REMAINING ITEMS</Text>
+                <Text style={styles.dispatchText}>SEND {totalSend} PIECE(S)</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -232,6 +239,7 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.xs,
   },
   empty: { fontSize: 13, color: COLORS.TextSecondary, lineHeight: 19 },
+  help: { fontSize: 12, color: COLORS.TextSecondary, lineHeight: 18, marginBottom: SPACING.sm },
 
   doneRow: {
     flexDirection: 'row',
@@ -242,20 +250,40 @@ const styles = StyleSheet.create({
   doneText: { flex: 1, fontSize: 13, color: COLORS.TextSecondary },
   doneQty: { fontSize: 13, fontWeight: '700', color: COLORS.TextSecondary },
 
+  headRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingBottom: 4,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.Border,
+  },
+  headCell: { fontSize: 11, fontWeight: '700', color: COLORS.TextSecondary, textTransform: 'uppercase' },
+  colName: { flex: 1, paddingRight: SPACING.xs },
+  colNum: { width: 58, textAlign: 'center' },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    padding: SPACING.sm,
-    marginBottom: SPACING.xs,
-    borderRadius: BORDER_RADIUS.sm,
+    paddingVertical: SPACING.xs,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: COLORS.Border,
+  },
+  rowName: { fontSize: 14, fontWeight: '600', color: COLORS.TextPrimary },
+  rowMeta: { fontSize: 11, color: '#8A5200', marginTop: 2 },
+  num: { fontSize: 14, fontWeight: '600', color: COLORS.TextPrimary },
+  stays: { color: '#8A5200', fontWeight: '800' },
+  input: {
+    height: 40,
+    marginHorizontal: 4,
     borderWidth: 1,
     borderColor: COLORS.Border,
+    borderRadius: BORDER_RADIUS.sm,
     backgroundColor: COLORS.Surface,
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.TextPrimary,
   },
-  rowSelected: { borderColor: COLORS.Primary, backgroundColor: COLORS.Accent + '22' },
-  rowName: { fontSize: 14, fontWeight: '600', color: COLORS.TextPrimary },
-  rowMeta: { fontSize: 11, color: COLORS.TextSecondary, marginTop: 2 },
+  inputError: { borderColor: COLORS.Error },
+  error: { fontSize: 12, color: COLORS.Error, marginTop: 2, marginBottom: 4 },
 
   footer: {
     borderTopWidth: StyleSheet.hairlineWidth,
