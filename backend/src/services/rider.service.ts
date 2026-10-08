@@ -18,6 +18,7 @@ import {
   HOLD_MAX_MINUTES,
 } from './dispatch.service';
 import { doorStateForJob, doorHandoverBlockReason } from './riderDoorAcceptance.service';
+import { undispatchedPieces } from './partialDispatch';
 
 /**
  * THE ORDER'S SCHEDULE, BOTH LEGS, as the rider is shown it.
@@ -610,7 +611,24 @@ async function updateJobStatus(riderId: string, jobId: string, target: string): 
    * and the order's own status must not claim otherwise until the handover
    * is confirmed below.
    */
-  if (target === 'EN_ROUTE' && job.job_type === 'DELIVERY') {
+  /*
+   * A PART DELIVERY (some of the order is still at the facility) keeps the
+   * order PARTIALLY_COMPLETED: the movement is recorded in its history, but
+   * the order is not Out for Delivery until the last of it has been sent.
+   */
+  const partStillHere =
+    target === 'EN_ROUTE' && job.job_type === 'DELIVERY' ? await undispatchedPieces(orderId) : 0;
+  if (partStillHere > 0) {
+    await query(
+      `INSERT INTO order_status_history (order_id, status, changed_by, notes)
+       VALUES (?, 'PARTIALLY_COMPLETED', ?, ?)`,
+      [
+        orderId,
+        riderId,
+        `Rider is on the way with part of the order (${partStillHere} piece(s) not yet dispatched)`,
+      ]
+    );
+  } else if (target === 'EN_ROUTE' && job.job_type === 'DELIVERY') {
     await query(`UPDATE orders SET status = 'OUT_FOR_DELIVERY' WHERE id = ?`, [orderId]);
     await query(
       `INSERT INTO order_status_history (order_id, status, changed_by, notes)
@@ -809,23 +827,61 @@ async function completeJob(
     );
 
     const orderId = String(job.order_id);
-    const orderStatus = isPickup ? 'PICKED_UP' : 'DELIVERED';
+    /*
+     * A PART DELIVERY: the pieces that went are delivered, but the order is
+     * not — it stays PARTIALLY_COMPLETED until the remaining items follow.
+     */
+    const partStillHere = isPickup ? 0 : await undispatchedPieces(orderId, connection);
+    /*
+     * And when everything HAS been dispatched but in two deliveries, the
+     * first rider finishing does not deliver the order: another delivery job
+     * for it is still on the road, so the order stays out for delivery.
+     */
+    let otherDeliveryOpen = false;
+    if (!isPickup && partStillHere === 0) {
+      const [open]: any = await connection.execute(
+        `SELECT COUNT(*) AS n FROM rider_jobs
+          WHERE order_id = ? AND job_type = 'DELIVERY' AND id <> ?
+            AND status NOT IN ('COMPLETED', 'CANCELLED')`,
+        [orderId, jobId]
+      );
+      otherDeliveryOpen = Number(open[0]?.n || 0) > 0;
+    }
+    const orderStatus = isPickup
+      ? 'PICKED_UP'
+      : partStillHere > 0
+        ? 'PARTIALLY_COMPLETED'
+        : otherDeliveryOpen
+          ? 'OUT_FOR_DELIVERY'
+          : 'DELIVERED';
 
     await connection.execute(`UPDATE orders SET status = ? WHERE id = ?`, [orderStatus, orderId]);
     await connection.execute(
       `INSERT INTO order_status_history (order_id, status, changed_by, notes)
        VALUES (?, ?, ?, ?)`,
-      [orderId, orderStatus, riderId, isPickup ? 'Collected by rider' : 'Delivered by rider']
+      [
+        orderId,
+        orderStatus,
+        riderId,
+        isPickup
+          ? 'Collected by rider'
+          : partStillHere > 0
+            ? `Part of the order delivered by rider (${partStillHere} piece(s) not yet dispatched)`
+            : otherDeliveryOpen
+              ? 'Part of the order delivered by rider; the rest is on its way'
+              : 'Delivered by rider',
+      ]
     );
 
-    // The customer's own schedule row records the same moment.
+    // The customer's own schedule row records the same moment. A part
+    // delivery leaves it open until the rest of the order is delivered.
     if (isPickup) {
       await connection.execute(
         `UPDATE pickups SET status = 'COMPLETED', picked_up_at = NOW(), assigned_to = ?
           WHERE order_id = ?`,
         [riderId, orderId]
       );
-    } else {
+    } else if (partStillHere === 0 && !otherDeliveryOpen) {
       await connection.execute(
         `UPDATE deliveries SET status = 'COMPLETED', delivered_at = NOW(), assigned_to = ?
           WHERE order_id = ?`,
@@ -861,10 +917,18 @@ async function completeJob(
      */
     await notifyOrderParty(orderId, {
       type: isPickup ? 'PICKUP_COMPLETED' : 'DELIVERED',
-      title: isPickup ? 'Order collected' : 'Order delivered',
+      title: isPickup
+        ? 'Order collected'
+        : partStillHere > 0 || otherDeliveryOpen
+          ? 'Part of your order delivered'
+          : 'Order delivered',
       body: isPickup
         ? 'Your laundry has been collected and is on its way to us.'
-        : 'Your order has been delivered. Thank you for using Swachham.',
+        : partStillHere > 0
+          ? `Part of your order has been delivered. The remaining ${partStillHere} piece(s) will follow under the same order number.`
+          : otherDeliveryOpen
+            ? 'Part of your order has been delivered. The rest is on its way to you.'
+          : 'Your order has been delivered. Thank you for using Swachham.',
       data: {
         jobId: String(jobId),
         jobType: isPickup ? 'PICKUP' : 'DELIVERY',
@@ -1015,16 +1079,29 @@ async function startHeldJob(riderId: string, jobId: string): Promise<any> {
     [riderId]
   );
 
-  const job = await query<any>(`SELECT order_id FROM rider_jobs WHERE id = ?`, [jobId]);
+  const job = await query<any>(`SELECT order_id, job_type FROM rider_jobs WHERE id = ?`, [jobId]);
   const orderId = String(job.rows[0].order_id);
-  await query(`UPDATE orders SET status = 'PICKUP_ASSIGNED' WHERE id = ?`, [orderId]);
+  /*
+   * A held DELIVERY becomes Delivery Assigned, not Pickup Assigned — the same
+   * status `acceptJob` gives a delivery taken straight from the offer, so a
+   * rider taking several deliveries (some held first) leaves every order in
+   * the right state. A part delivery stays Partially Completed. Pickups are
+   * unchanged.
+   */
+  const isDelivery = String(job.rows[0].job_type) === 'DELIVERY';
+  const orderStatus = !isDelivery
+    ? 'PICKUP_ASSIGNED'
+    : (await undispatchedPieces(orderId)) > 0
+      ? 'PARTIALLY_COMPLETED'
+      : 'DELIVERY_ASSIGNED';
+  await query(`UPDATE orders SET status = ? WHERE id = ?`, [orderStatus, orderId]);
   await query(
     `INSERT INTO order_status_history (order_id, status, changed_by, notes)
-     VALUES (?, 'PICKUP_ASSIGNED', ?, 'Rider started a held job')`,
-    [orderId, riderId]
+     VALUES (?, ?, ?, 'Rider started a held job')`,
+    [orderId, orderStatus, riderId]
   );
 
-  socketService.emitOrderStatusUpdate(orderId, { orderId, status: 'PICKUP_ASSIGNED' });
+  socketService.emitOrderStatusUpdate(orderId, { orderId, status: orderStatus });
   logger.info(`[Rider] Rider ${riderId} started held job ${jobId}`);
   return getJobDetail(riderId, jobId);
 }

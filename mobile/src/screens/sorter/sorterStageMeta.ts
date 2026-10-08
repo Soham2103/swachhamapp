@@ -14,6 +14,8 @@ export const STAGE_META: Record<SorterStage, { label: string; color: string }> =
   ready: { label: 'READY', color: COLORS.Success },
   // Some items finished, some still being worked on. Warned rather than
   // greened: the order needs coming back to.
-  partially_completed: { label: 'PARTLY READY', color: COLORS.Warning },
-  out_for_delivery: { label: 'OUT FOR DELIVERY', color: COLORS.Primary },
+  // Stays here while any piece is pending or not yet dispatched.
+  partially_completed: { label: 'PARTIALLY COMPLETED', color: COLORS.Warning },
+  // Reached only once every piece of the order has been dispatched.
+  out_for_delivery: { label: 'DISPATCHED', color: COLORS.Primary },
 };

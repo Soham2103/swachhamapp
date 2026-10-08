@@ -5,6 +5,7 @@ import { logger } from '../utils/logger';
 import socketService from './socket.service';
 import { createNotification } from './notification.service';
 import { notifyOrderPartyOnce, NOTIFICATION_TYPES } from './orderNotification.service';
+import { undispatchedPieces } from './partialDispatch';
 
 /**
  * ===================================================================
@@ -496,12 +497,25 @@ async function notifyNearbyRidersOfNewOrder(orderId: string): Promise<number> {
  * created twice. The UNIQUE(order_id, job_type) key means a repeated
  * acceptance cannot produce a second pickup.
  */
-async function createJobForOrder(orderId: string, jobType: JobType): Promise<RiderJob | null> {
+async function createJobForOrder(
+  orderId: string,
+  jobType: JobType,
+  /*
+   * Which delivery of this order the job is for. 1 is the order's normal
+   * (first) job and is what every existing caller gets. A higher round is the
+   * Sorter's "send remaining items" after a partial dispatch: a separate
+   * DELIVERY job for the pieces that were held back (migration 083). The
+   * same round asked twice still returns the existing job.
+   */
+  dispatchRound = 1
+): Promise<RiderJob | null> {
   const point = await resolvePickupPoint(orderId);
 
   const existing = await query<any>(
-    `SELECT id FROM rider_jobs WHERE order_id = ? AND job_type = ?`,
-    [orderId, jobType]
+    dispatchRound > 1
+      ? `SELECT id FROM rider_jobs WHERE order_id = ? AND job_type = ? AND dispatch_round = ?`
+      : `SELECT id FROM rider_jobs WHERE order_id = ? AND job_type = ? ORDER BY id ASC LIMIT 1`,
+    dispatchRound > 1 ? [orderId, jobType, dispatchRound] : [orderId, jobType]
   );
   if (existing.rows.length > 0) {
     logger.info(`[Dispatch] ${jobType} job already exists for order ${point.order_number}`);
@@ -539,15 +553,18 @@ async function createJobForOrder(orderId: string, jobType: JobType): Promise<Rid
   // below without reading the row back.
   const handoverCode = generateHandoverCode();
 
+  // The round column is only named for a later round, so the first job of
+  // every order is written exactly as before.
   const inserted = await query(
     `INSERT INTO rider_jobs
-       (order_id, job_type, status, latitude, longitude,
+       (order_id, job_type, ${dispatchRound > 1 ? 'dispatch_round, ' : ''}status, latitude, longitude,
         origin_latitude, origin_longitude, origin_address,
         address_text, contact_name, contact_mobile, handover_code)
-     VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ${dispatchRound > 1 ? '?, ' : ''}'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       orderId,
       jobType,
+      ...(dispatchRound > 1 ? [dispatchRound] : []),
       point.latitude,
       point.longitude,
       origin ? origin.latitude : null,
@@ -831,6 +848,29 @@ async function acceptJob(jobId: string, riderId: string): Promise<RiderJob> {
     if (!offer) {
       throw new AppError('This job was not offered to you.', 403);
     }
+
+    /*
+     * ALREADY YOURS: a repeated tap, or a second accept fired while the first
+     * was in flight, returns the job instead of reporting that "another
+     * rider" took it. Nothing is written a second time, so the job is never
+     * assigned twice. A rider holding several jobs at once keeps each one as
+     * its own row, order and status.
+     */
+    const [ownRows]: any = await connection.execute(
+      `SELECT rider_id, status FROM rider_jobs WHERE id = ? FOR UPDATE`,
+      [jobId]
+    );
+    const own = ownRows[0];
+    if (
+      own &&
+      own.rider_id !== null &&
+      String(own.rider_id) === String(riderId) &&
+      ['ASSIGNED', 'EN_ROUTE', 'ARRIVED', 'COLLECTED'].includes(String(own.status))
+    ) {
+      await connection.rollback();
+      return (await getJobById(jobId)) as RiderJob;
+    }
+
     if (offer.status === 'SUPERSEDED') {
       throw new AppError('Another rider has already taken this job.', 409);
     }
@@ -881,13 +921,34 @@ async function acceptJob(jobId: string, riderId: string): Promise<RiderJob> {
       [jobId]
     );
     const orderId = String(jobRows[0].order_id);
-    const orderStatus = jobRows[0].job_type === 'PICKUP' ? 'PICKUP_ASSIGNED' : 'DELIVERY_ASSIGNED';
+    /*
+     * A PART DELIVERY LEAVES THE ORDER PARTIALLY COMPLETED. While some of a
+     * partly-dispatched order is still at the facility, the rider taking the
+     * delivery of the part that went must not mark the whole order assigned
+     * (which would also take it off the Sorter's list before the remaining
+     * items can be sent).
+     */
+    const stillHere =
+      jobRows[0].job_type === 'DELIVERY' ? await undispatchedPieces(orderId, connection) : 0;
+    const orderStatus =
+      jobRows[0].job_type === 'PICKUP'
+        ? 'PICKUP_ASSIGNED'
+        : stillHere > 0
+          ? 'PARTIALLY_COMPLETED'
+          : 'DELIVERY_ASSIGNED';
 
     await connection.execute(`UPDATE orders SET status = ? WHERE id = ?`, [orderStatus, orderId]);
     await connection.execute(
       `INSERT INTO order_status_history (order_id, status, changed_by, notes)
-       VALUES (?, ?, ?, 'Rider accepted the job')`,
-      [orderId, orderStatus, riderId]
+       VALUES (?, ?, ?, ?)`,
+      [
+        orderId,
+        orderStatus,
+        riderId,
+        stillHere > 0
+          ? `Rider accepted the job (part delivery; ${stillHere} piece(s) not yet dispatched)`
+          : 'Rider accepted the job',
+      ]
     );
 
     await connection.commit();

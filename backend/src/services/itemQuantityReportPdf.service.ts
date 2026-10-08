@@ -631,7 +631,8 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
         (blocks.length > 1 ? 12 : 0) +
         blockHeadH +
         report.rows.length * ROW_H +
-        (ROW_H + 2) +
+        // Total, Total Item Categories and Total Amount rows.
+        (ROW_H + 2) * 3 +
         BLOCK_GAP +
         // The last block must leave room for the notes and signature under
         // it, or the table fits and the footer alone takes a second page.
@@ -760,6 +761,124 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
         );
       }
       y += ROW_H + 2;
+
+      /*
+       * ---- TOTAL ITEM CATEGORIES, between the Total and Total Amount ----
+       *
+       * How many distinct items had a quantity above zero on each day, and
+       * across the period under the Total column. A "-" cell (zero or no
+       * quantity) is not counted. From the same rows as the grid above.
+       */
+      if (y + ROW_H + 4 > bottomLimit) {
+        doc.addPage();
+        y = MARGIN;
+        y = head(y);
+      }
+
+      doc.rect(left, y, tableW, ROW_H + 2).fill(THEME.BAND);
+      doc.fillColor(THEME.TEXT).font('Helvetica-Bold').fontSize(8.5);
+      doc.text('Total Item Categories', left + 6, y + 6, {
+        width: ITEM_W - 12, lineBreak: false, ellipsis: true,
+      });
+      blockDates.forEach((date, i) => {
+        const value = report.item_categories_by_date?.[date];
+        figure(
+          value ? String(value) : EMPTY,
+          left + ITEM_W + i * DATE_W,
+          y + 6,
+          DATE_W - 3,
+          gridFont,
+          true
+        );
+      });
+      if (isLastBlock) {
+        figure(
+          report.item_categories_total ? String(report.item_categories_total) : EMPTY,
+          closingX, y + 6, TOTAL_W - 6, 8.5, true
+        );
+        figure(EMPTY, closingX + TOTAL_W, y + 6, RATE_W - 6, 8.5, true);
+        figure(EMPTY, closingX + TOTAL_W + RATE_W, y + 6, AMOUNT_W - 6, 8.5, true);
+      }
+      y += ROW_H + 2;
+
+      /*
+       * ---- TOTAL AMOUNT, under the pieces it was charged for ----
+       *
+       * The row above closes each day's COUNT; this closes each day's
+       * MONEY, in the same columns, so a hotel questioning one day's
+       * charge can read it off that day rather than deriving it.
+       *
+       * FROM `amounts_by_date`, NOT FROM PIECES x RATE. An item whose
+       * price changed mid-period has two rates in one column, and
+       * multiplying the count by either would be wrong on every day the
+       * other was in force. The service sums the per-day figures the query
+       * already returns, which is right in both cases.
+       *
+       * EX-TAX, like the Amount column it closes. GST is added once, in
+       * the tax block below the table, and adding it here as well would
+       * have the sheet charging it twice.
+       */
+      if (y + ROW_H + 4 > bottomLimit) {
+        doc.addPage();
+        y = MARGIN;
+        y = head(y);
+      }
+
+      doc.rect(left, y, tableW, ROW_H + 2).fill(THEME.BAND);
+      doc.fillColor(THEME.TEXT).font('Helvetica-Bold').fontSize(8.5);
+      doc.text('Total Amount', left + 6, y + 6, {
+        width: ITEM_W - 12, lineBreak: false, ellipsis: true,
+      });
+      /*
+       * A DAY'S AMOUNT IS NEVER CUT SHORT.
+       *
+       * `figure` ellipsises once its shrink-to-fit floor is reached, which is
+       * fine for a piece count but would print a partial rupee figure on a
+       * long period's narrow columns -- a number that no longer agrees with
+       * the day's orders. When the whole figure cannot fit on one line it is
+       * split over two (rupees, then paise) inside the same cell instead.
+       */
+      const amountFigure = (value: string, x: number, top: number, boxW: number, maxFont: number) => {
+        doc.font('Helvetica-Bold').fontSize(maxFont);
+        const w = doc.widthOfString(value);
+        if (w <= boxW || (maxFont * boxW) / w >= 5.2) {
+          figure(value, x, top, boxW, maxFont, true);
+          return;
+        }
+        const dot = value.lastIndexOf('.');
+        const lines = dot > 0 ? [value.slice(0, dot), value.slice(dot)] : [value];
+        const widest = Math.max(...lines.map((line) => doc.widthOfString(line)));
+        const size = Math.min(maxFont, Math.max(4, (maxFont * boxW) / widest), 6.5);
+        doc.fontSize(size);
+        lines.forEach((line, n) => {
+          doc.text(line, x, top - 3 + n * (size + 1), { width: boxW, align: 'right', lineBreak: false });
+        });
+        doc.fontSize(maxFont);
+      };
+
+      blockDates.forEach((date, i) => {
+        const value = report.amounts_by_date?.[date];
+        const x = left + ITEM_W + i * DATE_W;
+        // A rupee figure is wider than a piece count, so this row alone
+        // steps down a little to keep the widest day inside its column.
+        if (value) {
+          amountFigure(inr(value), x, y + 6, DATE_W - 3, Math.min(gridFont, 7));
+        } else {
+          figure(EMPTY, x, y + 6, DATE_W - 3, Math.min(gridFont, 7), true);
+        }
+      });
+      if (isLastBlock) {
+        // The period's own ex-tax total, under the Amount column, so the
+        // days across and the items down close on the same figure.
+        figure(EMPTY, closingX, y + 6, TOTAL_W - 6, 8.5, true);
+        figure(EMPTY, closingX + TOTAL_W, y + 6, RATE_W - 6, 8.5, true);
+        figure(
+          inr(report.amount_total),
+          closingX + TOTAL_W + RATE_W, y + 6, AMOUNT_W - 6, 8.5, true
+        );
+      }
+      y += ROW_H + 2;
+
       doc.strokeColor(THEME.PRIMARY).lineWidth(1)
         .moveTo(left, y).lineTo(left + tableW, y).stroke();
       y += BLOCK_GAP;

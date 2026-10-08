@@ -15,6 +15,7 @@ import { normaliseMobileOrNull } from './businessContact.service';
 import { catalogueScope, guestCategoryFilter, isGuest } from './guestCatalogue';
 import { buildInvoice } from './gstInvoice.service';
 import { deleteInvoiceForBusiness, recordInvoice } from './invoiceHistory.service';
+import { dispatchedByItem } from './partialDispatch';
 
 const LAUNDRY_TYPE_CODE: Record<string, string> = { hotel: 'H', guest: 'G' };
 
@@ -1007,22 +1008,41 @@ async function fetchOrderDetail(
    * Anything still unresolved stays null and is displayed as unknown -- a
    * filed document must not name a service nothing recorded.
    */
-  const items = itemsResult.rows.map(({ line_service_name, sole_service_name, ...item }) => ({
-    ...item,
-    quantity: Number(item.quantity),
-    original_quantity: Number(item.original_quantity),
-    defective_quantity: Number(item.defective_quantity),
-    item_status: String(item.item_status) as
-      'PROCESSING' | 'READY' | 'PARTIALLY_PENDING' | 'PENDING',
-    pending_quantity: Number(item.pending_quantity || 0),
-    // ordered - pending, computed here as it is everywhere: one definition.
-    delivery_quantity: Math.max(
-      0, Number(item.original_quantity) - Number(item.pending_quantity || 0)
-    ),
-    pending_reason: item.pending_reason || null,
-    laundry_service_name:
-      line_service_name || order.service_name || sole_service_name || null,
-  }));
+  /*
+   * AFTER A PARTIAL DISPATCH (migration 083), "sent" is what has actually
+   * gone out and "pending" is everything not yet sent — including pieces the
+   * Sorter has finished but not yet dispatched with Send Remaining Items. An
+   * order with nothing dispatched yet keeps the ordered - pending figures it
+   * always showed, so every other order reads exactly as before.
+   */
+  const sentByItem = await dispatchedByItem(String(order.id));
+  const partlySent =
+    !!sentByItem &&
+    itemsResult.rows.some((item: any) => Number(sentByItem.get(String(item.id)) || 0) > 0);
+
+  const items = itemsResult.rows.map(({ line_service_name, sole_service_name, ...item }) => {
+    const ordered = Number(item.original_quantity);
+    const sent = partlySent
+      ? Math.min(ordered, Math.max(0, Number(sentByItem!.get(String(item.id)) || 0)))
+      : null;
+    return {
+      ...item,
+      quantity: Number(item.quantity),
+      original_quantity: ordered,
+      defective_quantity: Number(item.defective_quantity),
+      item_status: String(item.item_status) as
+        'PROCESSING' | 'READY' | 'PARTIALLY_PENDING' | 'PENDING',
+      pending_quantity: sent === null ? Number(item.pending_quantity || 0) : ordered - sent,
+      // ordered - pending, computed here as it is everywhere: one definition.
+      delivery_quantity:
+        sent === null
+          ? Math.max(0, ordered - Number(item.pending_quantity || 0))
+          : sent,
+      pending_reason: item.pending_reason || null,
+      laundry_service_name:
+        line_service_name || order.service_name || sole_service_name || null,
+    };
+  });
 
   return {
     ...order,

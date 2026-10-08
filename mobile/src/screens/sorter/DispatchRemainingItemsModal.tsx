@@ -27,12 +27,26 @@ import { SorterOrderItem } from '../../services/sorterApi';
  * two, which nothing downstream models. So this is a tick, and ticking a
  * line releases ALL of its held pieces.
  *
- * NOTHING IS DISPATCHED HERE, STRICTLY SPEAKING. Releasing a line sets its
- * pending quantity to zero, which returns it to the pool that goes out with
- * the order's next dispatch -- the existing order-level workflow then decides
- * when the order itself is ready. No second order is created and no new
- * status is invented; see `setItemPendingQuantity` on the server.
+ * Ticking a line releases its held pieces; the screen then runs the
+ * order's dispatch step, which sends only what has not gone already.
  */
+
+/*
+ * SEND REMAINING ITEMS.
+ *
+ * The sheet now finishes the job rather than stopping at a release: the
+ * ticked pending lines are released AND the order's existing dispatch step
+ * (`out_for_delivery`) is run, which on the server sends only the pieces no
+ * earlier dispatch took. Lines already dispatched are shown for reference
+ * and are never sent again.
+ */
+
+/** Pieces of a line not yet dispatched (falls back to all of it on an older server). */
+export const remainingOf = (item: SorterOrderItem) =>
+  item.remaining_quantity ?? Math.max(0, item.original_quantity - (item.dispatched_quantity ?? 0));
+/** Of those, the pieces already released and ready to go without a tick. */
+export const readyToSendOf = (item: SorterOrderItem) =>
+  Math.max(0, remainingOf(item) - (item.pending_quantity || 0));
 
 interface Props {
   visible: boolean;
@@ -58,7 +72,10 @@ export default function DispatchRemainingItemsModal({
   // The two halves of the order, derived from the server's own figures so
   // this screen never has an opinion the database does not share.
   const remaining = useMemo(() => items.filter((i) => i.pending_quantity > 0), [items]);
-  const dispatched = useMemo(() => items.filter((i) => i.pending_quantity <= 0), [items]);
+  // Already sent by an earlier dispatch of this order.
+  const dispatched = useMemo(() => items.filter((i) => (i.dispatched_quantity ?? 0) > 0), [items]);
+  // Released (or never held) but not yet sent: these go with this dispatch.
+  const readyToSend = useMemo(() => items.filter((i) => readyToSendOf(i) > 0), [items]);
 
   const toggle = (id: string) => {
     setSelected((prev) => {
@@ -75,7 +92,7 @@ export default function DispatchRemainingItemsModal({
     onClose();
   };
 
-  const canDispatch = selected.size > 0 && !busy;
+  const canDispatch = (selected.size > 0 || readyToSend.length > 0) && !busy;
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
@@ -87,7 +104,7 @@ export default function DispatchRemainingItemsModal({
               <Ionicons name="arrow-back" size={22} color={busy ? COLORS.TextSecondary : COLORS.Primary} />
             </TouchableOpacity>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Dispatch Remaining Items</Text>
+              <Text style={styles.title}>Send Remaining Items</Text>
               <Text style={styles.subtitle}>Order {orderNumber}</Text>
             </View>
           </View>
@@ -95,23 +112,38 @@ export default function DispatchRemainingItemsModal({
           <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
             {dispatched.length > 0 ? (
               <>
-                <Text style={styles.sectionTitle}>Already Going Out</Text>
+                <Text style={styles.sectionTitle}>Already Dispatched</Text>
                 {dispatched.map((item) => (
                   <View key={item.id} style={styles.doneRow}>
                     <Ionicons name="checkmark-circle" size={18} color={COLORS.Success} />
                     <Text style={styles.doneText} numberOfLines={2}>
                       {item.item_name}
                     </Text>
-                    <Text style={styles.doneQty}>{item.delivery_quantity}</Text>
+                    <Text style={styles.doneQty}>{item.dispatched_quantity}</Text>
                   </View>
                 ))}
               </>
             ) : null}
 
-            <Text style={styles.sectionTitle}>Remaining Items</Text>
+            {readyToSend.length > 0 ? (
+              <>
+                <Text style={styles.sectionTitle}>Ready to Send</Text>
+                {readyToSend.map((item) => (
+                  <View key={item.id} style={styles.doneRow}>
+                    <Ionicons name="arrow-forward-circle" size={18} color={COLORS.Primary} />
+                    <Text style={styles.doneText} numberOfLines={2}>
+                      {item.item_name}
+                    </Text>
+                    <Text style={styles.doneQty}>{readyToSendOf(item)}</Text>
+                  </View>
+                ))}
+              </>
+            ) : null}
+
+            <Text style={styles.sectionTitle}>Pending Items</Text>
             {remaining.length === 0 ? (
               <Text style={styles.empty}>
-                Nothing is being held on this order. Everything goes out with the next dispatch.
+                Nothing is being held on this order. The items above go out with this dispatch.
               </Text>
             ) : (
               remaining.map((item) => {
@@ -135,7 +167,7 @@ export default function DispatchRemainingItemsModal({
                     <View style={{ flex: 1 }}>
                       <Text style={styles.rowName} numberOfLines={2}>{item.item_name}</Text>
                       <Text style={styles.rowMeta}>
-                        {item.pending_quantity} of {item.original_quantity} held at Swachham
+                        {item.pending_quantity} of {item.original_quantity} pending — tick when completed
                       </Text>
                     </View>
                   </TouchableOpacity>
@@ -146,7 +178,8 @@ export default function DispatchRemainingItemsModal({
 
           <View style={styles.footer}>
             <Text style={styles.footerCount}>
-              {selected.size} of {remaining.length} selected
+              {selected.size} of {remaining.length} pending item(s) ticked
+              {readyToSend.length > 0 ? ` · ${readyToSend.length} item(s) ready to send` : ''}
             </Text>
             <TouchableOpacity
               style={[styles.dispatchBtn, !canDispatch && styles.dispatchBtnDisabled]}
@@ -157,7 +190,7 @@ export default function DispatchRemainingItemsModal({
               {busy ? (
                 <ActivityIndicator color={COLORS.Surface} />
               ) : (
-                <Text style={styles.dispatchText}>DISPATCH SELECTED ITEMS</Text>
+                <Text style={styles.dispatchText}>SEND REMAINING ITEMS</Text>
               )}
             </TouchableOpacity>
           </View>

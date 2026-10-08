@@ -89,8 +89,16 @@ router.get('/orders', async (req: Request, res: Response, next: NextFunction) =>
     // a stale or wrongly-set device clock.
     const today = req.query.scope === 'today';
     const date = typeof req.query.date === 'string' && req.query.date ? req.query.date : undefined;
+    /*
+     *   ?from=YYYY-MM-DD&to=YYYY-MM-DD  -> Request History over a span
+     *
+     * Both ends included. Ignored when `scope=today` or `date=` is sent, so
+     * neither existing caller changes behaviour.
+     */
+    const from = typeof req.query.from === 'string' && req.query.from ? req.query.from : undefined;
+    const to = typeof req.query.to === 'string' && req.query.to ? req.query.to : undefined;
     const limit = req.query.limit ? Number(req.query.limit) : undefined;
-    const result = await listOrders(stage, { date, today, limit });
+    const result = await listOrders(stage, { date, from, to, today, limit });
     sendSuccess(res, result, 'Sorter orders fetched successfully');
   } catch (error) {
     next(error);

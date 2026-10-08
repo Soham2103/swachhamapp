@@ -29,7 +29,7 @@ import sorterApi, {
 } from '../../services/sorterApi';
 import MarkDefectiveModal, { DefectiveSplit } from './MarkDefectiveModal';
 import PendingItemsModal from './PendingItemsModal';
-import DispatchRemainingItemsModal from './DispatchRemainingItemsModal';
+import DispatchRemainingItemsModal, { readyToSendOf } from './DispatchRemainingItemsModal';
 import { API_BASE_URL } from '../../constants/api';
 import { extractErrorMessage } from '../../services/api';
 import { BusinessOrderDetail } from '../../services/businessOrderApi';
@@ -953,6 +953,16 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
     if (!action || busyRef.current) return;
 
     /*
+     * AFTER A PARTIAL DISPATCH the forward step is Send Remaining Items: the
+     * sheet lists what already went, what is ready, and the pending lines to
+     * tick, then runs the same dispatch step for the remainder only.
+     */
+    if (order.stage === 'partially_completed' && order.has_remaining_items) {
+      setDispatchRemainingOpen(true);
+      return;
+    }
+
+    /*
      * THE PENDING-ITEMS QUESTION, asked at the step where the shop floor
      * finishes with an order.
      *
@@ -1070,27 +1080,50 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
    * they actually ticked rather than a count of ticks.
    */
   const confirmRelease = (orderItemIds: string[]) => {
-    if (busyRef.current || orderItemIds.length === 0 || !order) return;
+    if (busyRef.current || !order) return;
 
-    const chosen = order.items.filter((item) => orderItemIds.includes(item.id));
-    const listed = chosen
+    /*
+     * WHAT WILL GO, line by line: the ticked pending pieces plus anything
+     * already released but not yet sent. Pieces dispatched earlier are not
+     * in this list and are never sent again — the server enforces that too.
+     */
+    const going = order.items
+      .map((item) => ({
+        item,
+        quantity:
+          readyToSendOf(item) + (orderItemIds.includes(item.id) ? item.pending_quantity || 0 : 0),
+      }))
+      .filter((line) => line.quantity > 0);
+    if (going.length === 0) return;
+
+    const listed = going.map((line) => `• ${line.item.item_name} — ${line.quantity}`).join('\n');
+    const pieces = going.reduce((sum, line) => sum + line.quantity, 0);
+    const stillPending = order.items
+      .filter((item) => item.pending_quantity > 0 && !orderItemIds.includes(item.id))
       .map((item) => `• ${item.item_name} — ${item.pending_quantity}`)
       .join('\n');
-    const pieces = chosen.reduce((sum, item) => sum + (item.pending_quantity || 0), 0);
 
     Alert.alert(
-      'Dispatch remaining items',
+      'Send remaining items',
       `Order ${order.order_number}\n\n${listed}\n\n`
-        + `Dispatch ${pieces} piece(s) from ${chosen.length} item(s)?`,
+        + `Send ${pieces} piece(s) from ${going.length} item(s)?`
+        + (stillPending ? `\n\nStill pending after this:\n${stillPending}` : ''),
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'DISPATCH', onPress: () => releaseItems(orderItemIds) },
+        { text: 'SEND', onPress: () => releaseItems(orderItemIds) },
       ]
     );
   };
 
+  /*
+   * Releases the ticked lines (one call each, as before), then runs the
+   * order's existing dispatch step. The server sends only the pieces no
+   * earlier dispatch took, keeps the order Partially Completed while anything
+   * is still pending or unsent, and moves it to Dispatched once everything
+   * has gone. The screen reloads either way, so it shows what the server did.
+   */
   const releaseItems = async (orderItemIds: string[]) => {
-    if (busyRef.current || orderItemIds.length === 0) return;
+    if (busyRef.current) return;
     busyRef.current = true;
     setIsReleasingItems(true);
     setError('');
@@ -1101,18 +1134,23 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
         await sorterApi.setItemPendingQuantity(String(orderId), itemId, 0);
         released += 1;
       }
+      const response = await sorterApi.updateStatus(String(orderId), 'out_for_delivery');
       setDispatchRemainingOpen(false);
+      const fullyDispatched = response.data.status === 'OUT_FOR_DELIVERY';
       Alert.alert(
-        'Items released',
-        `${released} item${released === 1 ? '' : 's'} will go out with the next dispatch.`
+        fullyDispatched ? 'Order dispatched' : 'Items sent',
+        fullyDispatched
+          ? `Every item on order ${response.data.order_number} has now been dispatched.`
+          : `The remaining ready items have been sent. Order ${response.data.order_number} `
+            + 'stays Partially Completed until the pending items are sent.'
       );
     } catch (err: any) {
       setError(
         extractErrorMessage(
           err,
           released > 0
-            ? `${released} item(s) were released before this failed. Please check the list and retry.`
-            : 'Could not release the selected items. Please try again.'
+            ? `${released} item(s) were released but the items were not sent. Please retry.`
+            : 'Could not send the remaining items. Please try again.'
         )
       );
     } finally {
@@ -1727,11 +1765,74 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
                 activeOpacity={0.85}
               >
                 <Ionicons name="checkmark-done-outline" size={18} color={COLORS.Surface} />
-                <Text style={styles.dispatchRemainingText}>DISPATCH REMAINING ITEMS</Text>
+                <Text style={styles.dispatchRemainingText}>SEND REMAINING ITEMS</Text>
               </TouchableOpacity>
             </>
           ) : null}
         </View>
+        ) : null}
+
+        {/*
+          * ---- PENDING ITEMS ---- after acceptance.
+          *
+          * Items can only be held back at Mark as Ready, after the order is
+          * accepted, by which point the Items card above is hidden. So the
+          * pending lines, what has already been dispatched, and the Send
+          * Remaining Items action live here, on a card that stays visible
+          * while anything on the order is pending or not yet dispatched.
+          */}
+        {!showWorkingCards && (order.has_pending_items || order.has_remaining_items) ? (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Pending Items</Text>
+            <View style={styles.totalRow}>
+              <Text style={styles.totalLabel}>Pieces</Text>
+              <Text style={styles.totalValue}>
+                {(order.dispatched_quantity ?? 0) > 0
+                  ? `${order.dispatched_quantity} dispatched · `
+                  : `${order.delivery_quantity} ready · `}
+                {order.pending_quantity} pending
+              </Text>
+            </View>
+            <View style={styles.pendingList}>
+              {order.items
+                // Pending lines always; released-but-unsent lines once part
+                // of the order has gone (before that, everything not pending
+                // is simply going with the first dispatch).
+                .filter(
+                  (item) =>
+                    item.pending_quantity > 0 ||
+                    ((order.dispatched_quantity ?? 0) > 0 && readyToSendOf(item) > 0)
+                )
+                .map((item) => (
+                  <View key={item.id} style={styles.pendingRow}>
+                    <Text style={styles.pendingName} numberOfLines={2}>
+                      {item.item_name}
+                      {(item.dispatched_quantity ?? 0) > 0
+                        ? ` (${item.dispatched_quantity} dispatched)`
+                        : ''}
+                    </Text>
+                    <Text style={styles.pendingQty}>
+                      {item.pending_quantity > 0
+                        ? `${item.pending_quantity} pending`
+                        : `${readyToSendOf(item)} ready to send`}
+                    </Text>
+                  </View>
+                ))}
+            </View>
+            {order.stage === 'partially_completed' ? (
+              <TouchableOpacity
+                style={styles.dispatchRemainingBtn}
+                onPress={() => setDispatchRemainingOpen(true)}
+                disabled={isReleasingItems || isUpdating}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel="Send remaining items"
+              >
+                <Ionicons name="checkmark-done-outline" size={18} color={COLORS.Surface} />
+                <Text style={styles.dispatchRemainingText}>SEND REMAINING ITEMS</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
         ) : null}
 
         {/*
@@ -2110,7 +2211,11 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
             ) : (
               <>
                 <Ionicons name="arrow-forward-circle-outline" size={22} color={COLORS.Surface} />
-                <Text style={styles.primaryButtonText}>{action.label}</Text>
+                <Text style={styles.primaryButtonText}>
+                  {order.stage === 'partially_completed' && order.has_remaining_items
+                    ? 'SEND REMAINING ITEMS'
+                    : action.label}
+                </Text>
               </>
             )}
           </TouchableOpacity>

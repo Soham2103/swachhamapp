@@ -129,6 +129,26 @@ export interface ItemQuantityReport {
 
   /** Column totals, keyed by the same date keys. */
   totals_by_date: Record<string, number>;
+  /**
+   * What each day came to, ex-tax, keyed by the same date keys.
+   *
+   * The money behind the piece counts above it. Summed from the per-item,
+   * per-day figures the query returns rather than from pieces x rate: an
+   * item whose price changed mid-period has two rates in one column, and
+   * multiplying the column by one of them would be wrong on every day it
+   * was not in force.
+   *
+   * These add up to `amount_total`.
+   */
+  amounts_by_date: Record<string, number>;
+  /**
+   * TOTAL ITEM CATEGORIES: how many distinct items on the sheet had a
+   * quantity above zero, per day and across the period. An item with a zero
+   * or empty quantity is not counted. Taken from the same rows as the grid,
+   * so it covers exactly the period, laundry type and orders shown.
+   */
+  item_categories_by_date: Record<string, number>;
+  item_categories_total: number;
   /** The bottom-right cell: every piece in the period. */
   grand_total: number;
   /** Every row's amount added up, ex-tax. */
@@ -298,6 +318,17 @@ export async function buildItemQuantityReport(
   // Pivot the flat (item, date, qty) rows into the grid.
   const dateSet = new Set<string>();
   const byItem = new Map<string, ItemQuantityRow>();
+  /*
+   * WHAT EACH DAY CAME TO, accumulated here rather than derived later.
+   *
+   * The SQL above returns one row per item per day carrying that day's own
+   * money, and `entry.amount` adds it across the whole period — so once the
+   * pivot is done the per-day split is gone. It cannot be recovered from
+   * the grid either: `by_date` holds PIECES, and pieces x the row's rate is
+   * not the day's amount when an item's price changed mid-period, which is
+   * exactly the case the per-row multiplication upstream exists to handle.
+   */
+  const amountByDate = new Map<string, number>();
 
   for (const row of rowsResult.rows) {
     const date = String(row.order_date);
@@ -322,6 +353,8 @@ export async function buildItemQuantityReport(
     entry.ordered_total += Number(row.ordered_quantity || row.quantity || 0);
     entry.defective_total += Number(row.defective_quantity || 0);
     entry.amount += Number(row.amount || 0);
+    // The same figure, kept against the day as well as against the item.
+    amountByDate.set(date, (amountByDate.get(date) || 0) + Number(row.amount || 0));
   }
 
   /** Rounds to paise, so the parts always add up to the total shown. */
@@ -339,10 +372,19 @@ export async function buildItemQuantityReport(
   );
 
   const totalsByDate: Record<string, number> = {};
+  const amountsByDate: Record<string, number> = {};
   for (const date of dates) {
     totalsByDate[date] = rows.reduce((sum, row) => sum + (row.by_date[date] || 0), 0);
+    // Rounded to the paisa per day, so each printed figure is what it says
+    // and the days still add to the period's own total.
+    amountsByDate[date] = money(amountByDate.get(date) || 0);
   }
   const grandTotal = rows.reduce((sum, row) => sum + row.total, 0);
+  const itemCategoriesByDate: Record<string, number> = {};
+  for (const date of dates) {
+    itemCategoriesByDate[date] = rows.filter((row) => Number(row.by_date[date] || 0) > 0).length;
+  }
+  const itemCategoriesTotal = rows.filter((row) => Number(row.total || 0) > 0).length;
   const amountTotal = money(rows.reduce((sum, row) => sum + row.amount, 0));
 
   const ordersPerDateResult = await query<{ order_date: string; order_number: string }>(
@@ -425,6 +467,9 @@ export async function buildItemQuantityReport(
     orders_by_date: ordersByDate,
     rows,
     totals_by_date: totalsByDate,
+    amounts_by_date: amountsByDate,
+    item_categories_by_date: itemCategoriesByDate,
+    item_categories_total: itemCategoriesTotal,
     grand_total: grandTotal,
     amount_total: amountTotal,
     order_count: Number(orderCountResult.rows[0]?.c || 0),

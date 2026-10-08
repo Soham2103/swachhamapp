@@ -51,6 +51,8 @@ export interface SorterOrderSummary {
   defect_count: number;
   /** WhatsApp state of the most recent defect, or null when there is none. */
   latest_defect_whatsapp_status: DefectWhatsAppStatus | null;
+  /** Pieces held pending (queue rows only; absent on older servers). */
+  pending_quantity?: number;
 }
 
 /** Only SENT means Meta actually accepted the message. */
@@ -188,6 +190,10 @@ export interface SorterOrderItem {
   pending_quantity: number;
   /** ordered - pending: the pieces going out with the next dispatch. */
   delivery_quantity: number;
+  /** Pieces already sent out by an earlier (partial) dispatch. */
+  dispatched_quantity?: number;
+  /** ordered - dispatched: pieces not yet sent out, pending or released. */
+  remaining_quantity?: number;
   /** Why they are being held, when they are. */
   pending_reason: string | null;
   unit: string;
@@ -314,6 +320,11 @@ export interface SorterOrderDetail extends SorterOrderSummary {
   /** Pieces held, and pieces going out, across the whole order. */
   pending_quantity: number;
   delivery_quantity: number;
+  /** Pieces already dispatched, and pieces not yet dispatched. */
+  dispatched_quantity?: number;
+  remaining_quantity?: number;
+  /** Part of the order has been dispatched and part has not. */
+  has_remaining_items?: boolean;
 }
 
 /** What comes back after saving a defective quantity. Pieces, no money. */
@@ -449,7 +460,14 @@ export const sorterApi = {
    */
   getOrders: async (
     stage?: SorterStage,
-    options: { date?: string; today?: boolean; limit?: number } = {}
+    options: {
+      date?: string;
+      /** Inclusive both ends. Ignored when `today` or `date` is given. */
+      from?: string;
+      to?: string;
+      today?: boolean;
+      limit?: number;
+    } = {}
   ): Promise<ApiResponse<SorterQueue>> => {
     const params: Record<string, string | number> = {};
     if (stage) params.stage = stage;
@@ -457,6 +475,10 @@ export const sorterApi = {
     // configured business timezone — the handset clock never decides it.
     if (options.today) params.scope = 'today';
     if (options.date) params.date = options.date;
+    // A span for Previous Requests. The server includes both ends and
+    // ignores these entirely when a single day was asked for.
+    if (options.from) params.from = options.from;
+    if (options.to) params.to = options.to;
     if (options.limit) params.limit = options.limit;
 
     const response = await apiClient.get<ApiResponse<SorterQueue>>('/api/sorter/orders', {

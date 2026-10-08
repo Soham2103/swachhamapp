@@ -118,9 +118,33 @@ export default function RiderDashboardScreen() {
    * no path onward that skips it.
    */
   const handleAccept = async (offer: JobOffer) => {
+    // Offers still waiting besides this one, counted before the list changes.
+    const othersWaiting = offers.filter((o) => o.job_id !== offer.job_id).length;
     const result = await acceptOffer(offer.job_id);
     if (result.ok) {
-      navigation.navigate('RiderJobDetails', { jobId: offer.job_id });
+      /*
+       * SEVERAL ORDERS ON ONE RIDE. With more offers waiting, the rider stays
+       * here to accept them too (each offer lapses on its own timer); every
+       * accepted order is listed separately under "Your jobs" and opened from
+       * there. With nothing else waiting, the order opens as it always has.
+       */
+      if (othersWaiting > 0) {
+        Alert.alert(
+          'Order accepted',
+          `${offer.order_number} is now yours. ${othersWaiting} more offer` +
+            `${othersWaiting === 1 ? ' is' : 's are'} waiting — you can accept ` +
+            `${othersWaiting === 1 ? 'it' : 'them'} too and handle them on the same ride.`,
+          [
+            { text: 'Keep accepting', style: 'cancel' },
+            {
+              text: 'Open order',
+              onPress: () => navigation.navigate('RiderJobDetails', { jobId: offer.job_id }),
+            },
+          ]
+        );
+      } else {
+        navigation.navigate('RiderJobDetails', { jobId: offer.job_id });
+      }
     } else {
       Alert.alert('Job unavailable', result.message);
     }
@@ -375,7 +399,19 @@ export default function RiderDashboardScreen() {
         )}
 
         {/* ---------- ACTIVE JOBS ---------- */}
-        <SectionHeading title="Your jobs" count={activeJobs.length} />
+        <SectionHeading
+          title="Your jobs"
+          count={activeJobs.length}
+          hint={
+            activeJobs.length > 1
+              ? (() => {
+                  const p = activeJobs.filter((j) => j.job_type === 'PICKUP').length;
+                  const d = activeJobs.length - p;
+                  return `${p} pickup${p === 1 ? '' : 's'} · ${d} deliver${d === 1 ? 'y' : 'ies'}`;
+                })()
+              : undefined
+          }
+        />
 
         {activeJobs.length === 0 ? (
           <EmptyState icon="cube-outline" text="Nothing on your plate right now." />
@@ -696,7 +732,9 @@ function JobCard({ job, onPress }: { job: RiderJob; onPress: () => void }) {
           </Text>
         ) : null}
         <Text style={styles.jobMeta}>
-          {job.order_number} · {JOB_STATUS_LABEL[job.status] || job.status}
+          {job.job_type === 'PICKUP' ? 'Pickup' : 'Delivery'} · {job.order_number} ·{' '}
+          {JOB_STATUS_LABEL[job.status] || job.status}
+          {job.item_count ? ` · ${job.item_count} item${job.item_count === 1 ? '' : 's'}` : ''}
         </Text>
         {/* Both legs on the accepted job too — this is the card a rider works
             their round from, so it is where the times matter most. */}

@@ -5,6 +5,8 @@ import { logger } from '../utils/logger';
 import { listDefectsForOrder, DefectRecord } from './defect.service';
 import { createJobForOrder, dispatchJob } from './dispatch.service';
 import { notifyOrderStage } from './orderStageNotice.service';
+import { notifyOrderPartyOnce } from './orderNotification.service';
+import { dispatchedByItem } from './partialDispatch';
 import {
   listAdjustmentsForOrder,
   listNotificationsForOrder,
@@ -230,7 +232,7 @@ function deliveryQuantityOf(orderedQuantity: number, pendingQuantity: number): n
  * OUT_FOR_DELIVERY cannot drag it backwards.
  */
 function deriveOrderStatus(
-  items: Array<{ ordered: number; pending: number }>,
+  items: Array<{ ordered: number; pending: number; dispatched?: number }>,
   current: string
 ): string {
   // Only the Sorter's own stages are ever re-derived. Anything else — a
@@ -239,6 +241,23 @@ function deriveOrderStatus(
     return current;
   }
   if (items.length === 0) return current;
+
+  /*
+   * PART OF IT HAS ALREADY GONE OUT (migration 083).
+   *
+   * Once a partial dispatch has sent some pieces, the order is Partially
+   * Completed for as long as ANY piece is still undispatched — whether that
+   * piece is still pending or has been released and is waiting for the
+   * "Send Remaining Items" dispatch. It is never Ready again (that would
+   * offer the whole order for dispatch) and never back to Received.
+   */
+  const sent = items.reduce((sum, i) => sum + Math.max(0, i.dispatched || 0), 0);
+  if (sent > 0) {
+    const undispatched = items.reduce(
+      (sum, i) => sum + Math.max(0, i.ordered - Math.max(0, i.dispatched || 0)), 0
+    );
+    return undispatched > 0 ? 'PARTIALLY_COMPLETED' : current;
+  }
 
   /*
    * COUNTED IN PIECES, NOT IN LINES.
@@ -304,6 +323,9 @@ export interface SorterOrderSummary {
   latest_defect_whatsapp_status: 'PENDING' | 'SENT' | 'FAILED' | null;
 }
 
+/** A queue row: the summary plus the pieces still held pending. */
+export type SorterQueueOrder = SorterOrderSummary & { pending_quantity: number };
+
 export interface SorterOrderDetail extends SorterOrderSummary {
   items: Array<{
     id: string;
@@ -339,6 +361,10 @@ export interface SorterOrderDetail extends SorterOrderSummary {
     pending_quantity: number;
     /** ordered - pending. What goes out with the next dispatch. */
     delivery_quantity: number;
+    /** Pieces already sent out by an earlier dispatch of this order. */
+    dispatched_quantity: number;
+    /** ordered - dispatched: pieces not yet sent out (pending or released). */
+    remaining_quantity: number;
     /** Why they are being held, when they are. */
     pending_reason: string | null;
     unit: string;
@@ -371,6 +397,11 @@ export interface SorterOrderDetail extends SorterOrderSummary {
   /** Pieces held, and pieces going out, across the whole order. */
   pending_quantity: number;
   delivery_quantity: number;
+  /** Pieces already dispatched, and pieces still to dispatch. */
+  dispatched_quantity: number;
+  remaining_quantity: number;
+  /** Part of the order has been dispatched and part has not. */
+  has_remaining_items: boolean;
 }
 
 /**
@@ -463,9 +494,9 @@ async function currentBusinessDate(): Promise<string> {
  */
 async function listOrders(
   stage?: string,
-  options: { date?: string; today?: boolean; limit?: number } = {}
+  options: { date?: string; from?: string; to?: string; today?: boolean; limit?: number } = {}
 ): Promise<{
-  orders: SorterOrderSummary[];
+  orders: SorterQueueOrder[];
   counts: { confirmed: number; accepted: number; ready: number; active: number };
   business_date: string | null;
 }> {
@@ -474,6 +505,11 @@ async function listOrders(
   }
   if (options.date !== undefined && !DATE_ONLY.test(options.date)) {
     throw new AppError('date must be in YYYY-MM-DD format', 400);
+  }
+  for (const [name, value] of [['from', options.from], ['to', options.to]] as const) {
+    if (value !== undefined && !DATE_ONLY.test(value)) {
+      throw new AppError(`${name} must be in YYYY-MM-DD format`, 400);
+    }
   }
 
   const statuses = stage ? [SORTER_STATUS[stage as SorterStage]] : QUEUE_STATUSES;
@@ -485,7 +521,38 @@ async function listOrders(
 
   const params: any[] = [...statuses];
   let dateClause = '';
-  if (targetDate) {
+
+  /*
+   * A DATE RANGE, WHEN ONE IS ASKED FOR.
+   *
+   * Previous Requests can now be narrowed to a span rather than a single
+   * day. BOTH ENDS ARE INCLUDED, which is what a person means by "from the
+   * 1st to the 7th" — `BETWEEN` on a DATE() comparison is inclusive at both
+   * ends, so no day is quietly dropped at either edge.
+   *
+   * A REVERSED PAIR IS REFUSED (400): From may not be later than To. The
+   * app checks this before asking, so this only guards other callers.
+   *
+   * THE SINGLE-DAY PATH IS UNTOUCHED. `scope=today` and `date=` behave
+   * exactly as before — this branch only runs when a range is sent, and
+   * `targetDate` still wins so "today" can never be widened by a stale
+   * range left on a screen.
+   */
+  if (!targetDate && options.from && options.to && options.from > options.to) {
+    throw new AppError('From date cannot be later than To date.', 400);
+  }
+  if (!targetDate && options.from && options.to) {
+    const [start, end] = [options.from, options.to];
+    dateClause = ` AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) BETWEEN ? AND ?`;
+    params.push(config.BUSINESS_TZ_OFFSET, start, end);
+  } else if (!targetDate && (options.from || options.to)) {
+    // One end alone is still a range: from that day on, or up to that day
+    // (the screen shows the missing end as "Any"). Inclusive either way.
+    dateClause = options.from
+      ? ` AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) >= ?`
+      : ` AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) <= ?`;
+    params.push(config.BUSINESS_TZ_OFFSET, options.from || options.to);
+  } else if (targetDate) {
     // Compared in the business timezone, so an order placed just after
     // midnight IST is not filed under the previous UTC day.
     //
@@ -509,10 +576,11 @@ async function listOrders(
     params
   );
 
-  const orders: SorterOrderSummary[] = [];
+  const orders: SorterQueueOrder[] = [];
   for (const row of result.rows) {
-    const totals = await query<{ item_count: number; total_quantity: number }>(
-      `SELECT COUNT(*) AS item_count, COALESCE(SUM(quantity), 0) AS total_quantity
+    const totals = await query<{ item_count: number; total_quantity: number; pending_quantity: number }>(
+      `SELECT COUNT(*) AS item_count, COALESCE(SUM(quantity), 0) AS total_quantity,
+              COALESCE(SUM(GREATEST(COALESCE(pending_quantity, 0), 0)), 0) AS pending_quantity
          FROM order_items WHERE order_id = ?`,
       [row.id]
     );
@@ -525,8 +593,8 @@ async function listOrders(
          FROM order_defects WHERE order_id = ?`,
       [row.id, row.id]
     );
-    orders.push(
-      toSummary(
+    orders.push({
+      ...toSummary(
         row,
         {
           item_count: Number(totals.rows[0]?.item_count || 0),
@@ -536,8 +604,11 @@ async function listOrders(
           count: Number(defect.rows[0]?.n || 0),
           latestWhatsAppStatus: defect.rows[0]?.latest_status || null,
         }
-      )
-    );
+      ),
+      // Shown on the request card, so a part-finished order is visible in
+      // the list without opening it.
+      pending_quantity: Number(totals.rows[0]?.pending_quantity || 0),
+    });
   }
 
   // One pass for the dashboard cards, so the UI never counts client-side.
@@ -602,9 +673,13 @@ async function getOrderById(orderId: string): Promise<SorterOrderDetail> {
     [orderId]
   );
 
+  const sentByItem = await dispatchedByItem(orderId);
   const items = itemsResult.rows.map((item) => {
     const ordered = Number(item.original_quantity);
     const held = Number(item.pending_quantity || 0);
+    const dispatched = Math.min(
+      ordered, Math.max(0, Number(sentByItem?.get(String(item.id)) || 0))
+    );
     return {
       id: String(item.id),
       item_name: item.item_name,
@@ -621,6 +696,9 @@ async function getOrderById(orderId: string): Promise<SorterOrderDetail> {
       pending_quantity: held,
       // Computed, never read from a column: there is one definition of it.
       delivery_quantity: deliveryQuantityOf(ordered, held),
+      // Already sent out by an earlier (partial) dispatch, and what is left.
+      dispatched_quantity: dispatched,
+      remaining_quantity: Math.max(0, ordered - dispatched),
       pending_reason: item.pending_reason || null,
       unit: item.unit,
       weight_kg: item.weight_kg === null ? null : Number(item.weight_kg),
@@ -676,6 +754,15 @@ async function getOrderById(orderId: string): Promise<SorterOrderDetail> {
     has_pending_items: items.some((item) => item.pending_quantity > 0),
     pending_quantity: items.reduce((sum, item) => sum + item.pending_quantity, 0),
     delivery_quantity: items.reduce((sum, item) => sum + item.delivery_quantity, 0),
+    dispatched_quantity: items.reduce((sum, item) => sum + item.dispatched_quantity, 0),
+    remaining_quantity: items.reduce((sum, item) => sum + item.remaining_quantity, 0),
+    /*
+     * True once part of the order has gone out and part has not. This is
+     * what offers "Send Remaining Items" on the Sorter's order screen.
+     */
+    has_remaining_items:
+      items.some((item) => item.dispatched_quantity > 0) &&
+      items.some((item) => item.remaining_quantity > 0),
   };
 }
 
@@ -887,6 +974,100 @@ async function updateStatus(
       );
     }
 
+    /*
+     * DISPATCHED MEANS ALL OF IT IS DISPATCHED.
+     *
+     * Sending the ready half of a part-finished order used to set the whole
+     * order to OUT_FOR_DELIVERY while lines were still held. That was wrong
+     * twice over: it told the customer the order had gone when some of it
+     * was still on the floor, and — because `deriveOrderStatus` deliberately
+     * refuses to re-derive an order that has moved past the facility —
+     * releasing the rest afterwards could no longer move the status at all,
+     * so the held pieces were stranded in an order that claimed to be out.
+     *
+     * The order now STAYS PARTIALLY_COMPLETED while anything is held. The
+     * ready pieces still go: the delivery job below is created for this
+     * target either way, so the rider is dispatched exactly as before. Only
+     * the ORDER's status waits for the rest, and it reaches OUT_FOR_DELIVERY
+     * on the dispatch that leaves nothing behind.
+     *
+     * Read inside the same transaction as everything else here, so a release
+     * committing alongside this cannot have it decide on a stale count.
+     */
+    /*
+     * ONLY WHAT HAS NOT ALREADY GONE (migration 083).
+     *
+     * Each line sends `ordered - pending - dispatched` pieces: the ready
+     * pieces that no earlier dispatch took. The first dispatch of an order
+     * therefore sends exactly what it always did, and the "Send Remaining
+     * Items" dispatch after a partial one sends only the released remainder —
+     * never the first batch again. A dispatch that would send nothing is
+     * refused, so a double tap cannot create a second delivery for the same
+     * pieces.
+     */
+    let dispatchRound = 1;
+    let sentNow = 0;
+    let stillToSend: Array<{ name: string; quantity: number }> = [];
+    if (target === 'out_for_delivery') {
+      const [lineRows]: any = await connection.execute(
+        `SELECT id, service_name, quantity, original_quantity,
+                COALESCE(pending_quantity, 0) AS pending_quantity
+           FROM order_items WHERE order_id = ? ORDER BY id ASC FOR UPDATE`,
+        [orderId]
+      );
+      // null until migration 083 is applied: then nothing counts as sent
+      // and the dispatch behaves exactly as it did before.
+      const sentByLine = await dispatchedByItem(orderId, connection);
+      const lines = lineRows.map((r: any) => {
+        const ordered = Number(r.original_quantity ?? r.quantity);
+        const pendingNow = Math.max(0, Number(r.pending_quantity || 0));
+        const dispatchedBefore = Math.min(
+          ordered, Math.max(0, Number(sentByLine?.get(String(r.id)) || 0))
+        );
+        const sendable = Math.max(0, ordered - pendingNow - dispatchedBefore);
+        return { id: String(r.id), name: r.service_name, ordered, dispatchedBefore, sendable };
+      });
+      const anyBefore = lines.some((l: any) => l.dispatchedBefore > 0);
+      sentNow = lines.reduce((sum: number, l: any) => sum + l.sendable, 0);
+      if (sentNow === 0) {
+        throw new AppError(
+          anyBefore
+            ? 'Nothing is ready to send. The remaining items are still pending — release them first.'
+            : 'Nothing is ready to send. Every item on this order is still pending.',
+          409
+        );
+      }
+
+      if (anyBefore) {
+        const [rounds]: any = await connection.execute(
+          `SELECT COALESCE(MAX(dispatch_round), 0) AS r FROM rider_jobs
+            WHERE order_id = ? AND job_type = 'DELIVERY'`,
+          [orderId]
+        );
+        dispatchRound = Math.max(2, Number(rounds[0]?.r || 0) + 1);
+      }
+
+      for (const line of lines) {
+        if (line.sendable > 0 && sentByLine) {
+          await connection.execute(
+            `UPDATE order_items SET dispatched_quantity = ? WHERE id = ?`,
+            [line.dispatchedBefore + line.sendable, line.id]
+          );
+        }
+        const left = line.ordered - line.dispatchedBefore - line.sendable;
+        if (left > 0) stillToSend.push({ name: line.name, quantity: left });
+      }
+
+      const remaining = stillToSend.reduce((sum, l) => sum + l.quantity, 0);
+      if (remaining > 0) {
+        resolvedStatus = 'PARTIALLY_COMPLETED';
+        logger.info(
+          `[SorterService] order ${order.order_number} dispatched ${sentNow} piece(s) `
+            + `(round ${dispatchRound}); ${remaining} not yet dispatched, so it stays PARTIALLY_COMPLETED`
+        );
+      }
+    }
+
     // Only accepted and ready have audit columns; out_for_delivery is carried
     // by the status and its history row.
     //
@@ -945,7 +1126,9 @@ async function updateStatus(
         heldPieces > 0
           ? `Marked ready by sorter — ${goingPieces} piece(s) out for delivery, ` +
             `${heldPieces} held pending`
-          : `Marked ${target} by sorter`,
+          : target === 'out_for_delivery' && dispatchRound > 1
+            ? `Remaining items sent by sorter — ${sentNow} piece(s)`
+            : `Marked ${target} by sorter`,
         sorterUserId,
       ]
     );
@@ -1020,13 +1203,42 @@ async function updateStatus(
             .join(', ')}.`
         : undefined;
 
-    notifyOrderStage(String(order.id), resolvedStatus, pendingDetail);
+    /*
+     * A PARTIAL DISPATCH TELLS THE BUSINESS WHAT IS STILL TO COME.
+     *
+     * Its own message, keyed on the dispatch round so each partial dispatch
+     * is announced once, naming every item and quantity not yet sent. The
+     * generic stage notice is skipped for it so the business gets one
+     * message, not two.
+     */
+    if (target === 'out_for_delivery' && stillToSend.length > 0) {
+      void notifyOrderPartyOnce(String(order.id), `partial-dispatch:${dispatchRound}`, {
+        type: 'ORDER_STATUS_UPDATE',
+        title: 'Order partially dispatched',
+        body:
+          `${sentNow} piece(s) of order ${order.order_number} have been sent out. ` +
+          `Still pending: ${stillToSend.map((l) => `${l.name} (${l.quantity})`).join(', ')}. ` +
+          'These will follow under the same order number.',
+        data: { orderStatus: resolvedStatus },
+      }).catch((error) => {
+        logger.warn(
+          `[SorterService] partial-dispatch notice failed for ${order.order_number}: ` +
+            (error instanceof Error ? error.message : String(error))
+        );
+      });
+    } else {
+      notifyOrderStage(String(order.id), resolvedStatus, pendingDetail);
+    }
 
     if (target === 'accepted' || target === 'out_for_delivery') {
       const jobType = target === 'accepted' ? 'PICKUP' : 'DELIVERY';
       void (async () => {
         try {
-          const job = await createJobForOrder(String(order.id), jobType);
+          const job = await createJobForOrder(
+            String(order.id),
+            jobType,
+            jobType === 'DELIVERY' ? dispatchRound : 1
+          );
           if (job) await dispatchJob(job.id);
         } catch (dispatchError) {
           logger.error(
@@ -1223,6 +1435,18 @@ async function setItemPendingQuantity(
 
     const ordered = Number(item.original_quantity ?? item.quantity);
     const held = parsePendingQuantity(pendingQuantity, ordered, item.service_name);
+    // Pieces already sent out cannot be held back again.
+    const sentByLine = await dispatchedByItem(orderId, connection);
+    const alreadySent = Math.min(
+      ordered, Math.max(0, Number(sentByLine?.get(String(item.id)) || 0))
+    );
+    if (held > ordered - alreadySent) {
+      throw new AppError(
+        `${item.service_name}: only ${ordered - alreadySent} piece(s) have not been dispatched yet, ` +
+          `so no more than that can be pending.`,
+        400
+      );
+    }
     const going = deliveryQuantityOf(ordered, held);
     const next = deriveItemStatus(ordered, held);
 
@@ -1247,6 +1471,7 @@ async function setItemPendingQuantity(
     const after = allRows.map((r: any) => ({
       ordered: Number(r.original_quantity ?? r.quantity),
       pending: String(r.id) === String(item.id) ? held : Number(r.pending_quantity || 0),
+      dispatched: Number(sentByLine?.get(String(r.id)) || 0),
     }));
 
     const orderStatus = deriveOrderStatus(after, String(order.status));
@@ -1283,6 +1508,44 @@ async function setItemPendingQuantity(
     }
 
     await connection.commit();
+
+    /*
+     * MORE PIECES HELD THAN BEFORE: TELL THE BUSINESS WHICH.
+     *
+     * The ready step already names its pending items. This covers pieces
+     * held later, from the order screen. Keyed on the line and its new
+     * count, so saving the same figure twice does not send it twice; a
+     * release (fewer held) says nothing here — the dispatch that follows
+     * does.
+     */
+    if (held > previousHeld) {
+      void (async () => {
+        try {
+          const names = await query<any>(
+            `SELECT service_name, COALESCE(pending_quantity, 0) AS pending_quantity
+               FROM order_items WHERE order_id = ? AND COALESCE(pending_quantity, 0) > 0
+              ORDER BY id ASC`,
+            [orderId]
+          );
+          const list = names.rows
+            .map((r: any) => `${r.service_name} (${Number(r.pending_quantity)})`)
+            .join(', ');
+          await notifyOrderPartyOnce(String(orderId), `pending-set:${item.id}:${held}`, {
+            type: 'ORDER_STATUS_UPDATE',
+            title: 'Items pending on your order',
+            body:
+              `Some items on order ${order.order_number} need more time and are pending: ${list}. ` +
+              'The rest will be sent as they are ready.',
+            data: { orderStatus },
+          });
+        } catch (error) {
+          logger.warn(
+            `[SorterService] pending notice failed for ${order.order_number}: ` +
+              (error instanceof Error ? error.message : String(error))
+          );
+        }
+      })();
+    }
 
     const totalHeld = after.reduce((sum: number, i: any) => sum + i.pending, 0);
     const totalGoing = after.reduce(
