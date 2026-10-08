@@ -1276,7 +1276,8 @@ export interface DailyReportWhatsAppStatus {
   schedule_enabled: boolean;
   /** HH:MM in business time. */
   send_at: string;
-  segment: DailySegment;
+  /** Which reports go out on the schedule — one message each. */
+  segments: DailySegment[];
   /** True only when a scheduled send would actually go out. */
   ready: boolean;
   /** One sentence to show the Super Admin. Always set. */

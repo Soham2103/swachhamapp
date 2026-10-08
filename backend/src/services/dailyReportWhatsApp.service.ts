@@ -191,11 +191,53 @@ export interface DailyReportWhatsAppStatus {
   schedule_enabled: boolean;
   /** HH:MM in business time. */
   send_at: string;
-  segment: DailySegment;
+  /** Which reports go out, in order. One message per segment. */
+  segments: DailySegment[];
   /** True only when a scheduled send would actually go out. */
   ready: boolean;
   /** One sentence a Super Admin can act on. Always set. */
   status: string;
+}
+
+/**
+ * Which reports the schedule sends, from `DAILY_REPORT_WHATSAPP_SEGMENT`.
+ *
+ * ONE OR BOTH. "B2B", "B2C", or "B2B,B2C" for both — sent as two separate
+ * messages, because they are two reports and one PDF cannot be both. The
+ * order in the variable is the order they go out in.
+ *
+ * FORGIVING ABOUT FORM, STRICT ABOUT CONTENT. Spacing and case are the
+ * operator's business ("b2b, b2c" is fine); an unrecognised word is not
+ * silently treated as B2B, because that is how a deployment ends up quietly
+ * sending the wrong report. Anything unrecognised is dropped and named in
+ * the log, and if NOTHING survives, B2B is used so the schedule still does
+ * something rather than going silent on a typo.
+ *
+ * Duplicates are collapsed: "B2B,B2B" is one report, not the same report
+ * twice.
+ */
+export function configuredSegments(): DailySegment[] {
+  const raw = String(config.DAILY_REPORT_WHATSAPP_SEGMENT ?? '');
+  const out: DailySegment[] = [];
+  const unknown: string[] = [];
+
+  for (const piece of raw.split(',')) {
+    const word = piece.trim().toUpperCase();
+    if (!word) continue;
+    if (word === 'B2B' || word === 'B2C') {
+      if (!out.includes(word as DailySegment)) out.push(word as DailySegment);
+    } else {
+      unknown.push(piece.trim());
+    }
+  }
+
+  if (unknown.length > 0) {
+    logger.warn(
+      `[DailyReportWA] DAILY_REPORT_WHATSAPP_SEGMENT has unrecognised value(s): `
+        + `${unknown.join(', ')}. Use B2B, B2C, or B2B,B2C.`
+    );
+  }
+  return out.length > 0 ? out : ['B2B'];
 }
 
 /**
@@ -216,7 +258,9 @@ export async function readiness(): Promise<DailyReportWhatsAppStatus> {
   const whatsappConfigured = isWhatsAppConfigured();
   const templateConfigured = Boolean(config.WHATSAPP_DAILY_REPORT_TEMPLATE);
   const scheduleEnabled = Boolean(config.DAILY_REPORT_WHATSAPP_ENABLED);
-  const segment = (config.DAILY_REPORT_WHATSAPP_SEGMENT === 'B2C' ? 'B2C' : 'B2B') as DailySegment;
+  const segments = configuredSegments();
+  // "B2B", or "B2B and B2C" — read aloud in the sentence below.
+  const named = segments.length === 1 ? segments[0] : segments.join(' and ');
 
   let status: string;
   if (!whatsappConfigured) {
@@ -229,7 +273,8 @@ export async function readiness(): Promise<DailyReportWhatsAppStatus> {
   } else if (!scheduleEnabled) {
     status = `Saved. The scheduled send is switched off on the server, so the report is not sent automatically.`;
   } else {
-    status = `The ${segment} Daily Report is sent to +${recipient} every day at ${config.DAILY_REPORT_WHATSAPP_SEND_AT}.`;
+    status = `The ${named} Daily Report${segments.length > 1 ? 's are' : ' is'} sent to `
+      + `+${recipient} every day at ${config.DAILY_REPORT_WHATSAPP_SEND_AT}.`;
   }
 
   return {
@@ -238,7 +283,7 @@ export async function readiness(): Promise<DailyReportWhatsAppStatus> {
     template_configured: templateConfigured,
     schedule_enabled: scheduleEnabled,
     send_at: config.DAILY_REPORT_WHATSAPP_SEND_AT,
-    segment,
+    segments,
     ready: Boolean(recipient) && whatsappConfigured && templateConfigured,
     status,
   };
@@ -398,16 +443,25 @@ async function tick(): Promise<void> {
   }
 
   lastSentFor = yesterday;
-  const outcome = await sendDailyReportNow({
-    from: yesterday,
-    to: yesterday,
-    segment: state.segment,
-  });
 
-  if (outcome.sent) {
-    logger.info(`[DailyReportWA] ${state.segment} report for ${yesterday} sent to +${outcome.recipient}`);
-  } else {
-    logger.error(`[DailyReportWA] ${state.segment} report for ${yesterday} not sent: ${outcome.reason}`);
+  /*
+   * ONE MESSAGE PER SEGMENT, IN ORDER.
+   *
+   * B2B and B2C are two different reports and a single PDF cannot be both,
+   * so "B2B,B2C" is two sends rather than one combined document.
+   *
+   * SEQUENTIAL, AND ONE FAILURE DOES NOT STOP THE OTHERS. Each send is
+   * independent — a B2C day with no orders, or a Meta hiccup on the first
+   * message, must not cost the second report. Each outcome is logged on its
+   * own line so the morning's log says exactly which went and which did not.
+   */
+  for (const segment of state.segments) {
+    const outcome = await sendDailyReportNow({ from: yesterday, to: yesterday, segment });
+    if (outcome.sent) {
+      logger.info(`[DailyReportWA] ${segment} report for ${yesterday} sent to +${outcome.recipient}`);
+    } else {
+      logger.error(`[DailyReportWA] ${segment} report for ${yesterday} not sent: ${outcome.reason}`);
+    }
   }
 }
 

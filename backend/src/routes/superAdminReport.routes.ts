@@ -561,7 +561,10 @@ router.post('/reports/daily/whatsapp/test', async (req: Request, res: Response, 
     const outcome = await sendDailyReportNow({
       from,
       to,
-      segment: req.query.segment ? resolveSegment(req.query.segment) : state.segment,
+      // The screen sends the segment it is showing. Falling back to the
+      // FIRST configured one rather than to a fixed B2B: a deployment that
+      // sends only B2C should test B2C.
+      segment: req.query.segment ? resolveSegment(req.query.segment) : state.segments[0],
     });
     sendSuccess(
       res,

@@ -66,17 +66,29 @@ Already set in `backend/.env`. **Still to add in Railway:**
 ```
 WHATSAPP_DAILY_REPORT_TEMPLATE=daily_report_by_admin
 DAILY_REPORT_WHATSAPP_SEND_AT=07:00
-DAILY_REPORT_WHATSAPP_SEGMENT=B2B
+DAILY_REPORT_WHATSAPP_SEGMENT=B2B,B2C
 DAILY_REPORT_WHATSAPP_ENABLED=false
 ```
 
 - `SEND_AT` is **business time** (`BUSINESS_TZ_OFFSET`, `+05:30`), 24-hour
   `HH:MM`. The report covers **the day before**, so a morning time is
   right — at 07:00 on the 9th you get the 8th's report.
-- `SEGMENT` is `B2B` or `B2C`. One segment, because one template describes
-  one report. The manual View/Print/Save/Share buttons are unchanged and
-  still produce either.
+- `SEGMENT` takes `B2B`, `B2C`, or **both as `B2B,B2C`** — which sends
+  **two separate messages**, because B2B and B2C are two different reports
+  and one PDF cannot be both. The order you write them is the order they
+  arrive. Spacing and case don't matter; an unrecognised word is dropped
+  and logged rather than quietly becoming B2B. The manual
+  View/Print/Save/Share buttons are unchanged and still produce either
+  report on demand.
 - Leave `ENABLED=false` until step 4 passes.
+
+With `B2B,B2C` the recipient gets both each morning:
+
+> **Daily report for 07-Oct-2026 (B2B) is attached.** 📄
+> **Daily report for 07-Oct-2026 (B2C) is attached.** 📄
+
+One failing send does not stop the other — each is independent and each is
+logged on its own line, so the morning's log says exactly which went.
 
 `WHATSAPP_PHONE_NUMBER_ID` and `WHATSAPP_ACCESS_TOKEN` are already set on
 this deployment and are reused — no new credentials.

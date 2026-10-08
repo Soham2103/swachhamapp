@@ -278,10 +278,17 @@ interface AppConfig {
    */
   DAILY_REPORT_WHATSAPP_SEND_AT: string;
   /**
-   * Which report is sent on the schedule: B2B or B2C.
+   * Which reports go out on the schedule: `B2B`, `B2C`, or `B2B,B2C`.
    *
-   * One segment, because the approved template describes one report. The
-   * manual PDF actions on the screen are unchanged and still produce either.
+   * A COMMA-SEPARATED LIST, sent as ONE MESSAGE EACH. B2B and B2C are two
+   * different reports and one PDF cannot be both, so asking for both
+   * produces two messages rather than a combined document.
+   *
+   * Parsed by `configuredSegments()` in `dailyReportWhatsApp.service`,
+   * which is forgiving about spacing and case and strict about the words:
+   * an unrecognised value is dropped and logged rather than quietly
+   * becoming B2B. The manual PDF actions on the screen are unchanged and
+   * still produce either report on demand.
    */
   DAILY_REPORT_WHATSAPP_SEGMENT: string;
   /**

@@ -23,6 +23,7 @@ import {
   setRecipient,
   readiness,
   sendDailyReportNow,
+  configuredSegments,
 } from '../src/services/dailyReportWhatsApp.service';
 
 let passed = 0;
@@ -243,11 +244,70 @@ async function templateShape() {
   }
 }
 
+/* ===================================================================
+ * 5. WHICH REPORTS GO OUT
+ * =================================================================== */
+
+/**
+ * `DAILY_REPORT_WHATSAPP_SEGMENT` accepts one segment or both.
+ *
+ * THE OLD CODE DID AN EXACT MATCH — anything that was not literally "B2C"
+ * became B2B — so "B2B,B2C" would have sent B2B only, with no error saying
+ * why. These assertions exist so that silent fallback cannot come back.
+ *
+ * The variable is restored at the end, so running this does not change
+ * what the deployment sends.
+ */
+function segments() {
+  console.log('\n5. WHICH REPORTS GO OUT\n');
+
+  const before = process.env.DAILY_REPORT_WHATSAPP_SEGMENT;
+  const read = (value: string) => {
+    // `config` holds a snapshot, so the value under test is written to both
+    // the environment and the live config object the function reads.
+    process.env.DAILY_REPORT_WHATSAPP_SEGMENT = value;
+    (config as any).DAILY_REPORT_WHATSAPP_SEGMENT = value;
+    return configuredSegments().join(',');
+  };
+
+  try {
+    check('B2B alone', read('B2B') === 'B2B', read('B2B'));
+    check('B2C alone', read('B2C') === 'B2C', read('B2C'));
+
+    // THE ONE THE QUESTION WAS ABOUT.
+    check('BOTH, as B2B,B2C', read('B2B,B2C') === 'B2B,B2C', read('B2B,B2C'));
+    check('and the order in the variable is the order they go out',
+      read('B2C,B2B') === 'B2C,B2B', read('B2C,B2B'));
+
+    check('spacing does not matter', read(' B2B , B2C ') === 'B2B,B2C', read(' B2B , B2C '));
+    check('case does not matter', read('b2b,b2c') === 'B2B,B2C', read('b2b,b2c'));
+    check('a repeat is not sent twice', read('B2B,B2B') === 'B2B', read('B2B,B2B'));
+    check('a trailing comma is harmless', read('B2B,') === 'B2B', read('B2B,'));
+
+    /*
+     * A TYPO MUST NOT SILENTLY SEND THE WRONG REPORT. The unrecognised word
+     * is dropped (and logged), the recognised one still goes.
+     */
+    check('a typo beside a good value drops only the typo',
+      read('B2B,B2X') === 'B2B', read('B2B,B2X'));
+    check('nothing recognised falls back to B2B rather than going silent',
+      read('nonsense') === 'B2B', read('nonsense'));
+    check('empty falls back to B2B', read('') === 'B2B', read(''));
+  } finally {
+    process.env.DAILY_REPORT_WHATSAPP_SEGMENT = before;
+    (config as any).DAILY_REPORT_WHATSAPP_SEGMENT = before;
+  }
+
+  // And what the deployment is actually set to, for the record.
+  console.log(`\n  --- this deployment sends: ${configuredSegments().join(' and ')}`);
+}
+
 async function main() {
   console.log('\nDAILY REPORT — WHATSAPP RECIPIENT');
   validation();
   await storage();
   await templateShape();
+  segments();
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed === 0 ? 0 : 1);
 }
