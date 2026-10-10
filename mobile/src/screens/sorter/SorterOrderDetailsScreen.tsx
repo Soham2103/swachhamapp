@@ -55,8 +55,8 @@ import {
 import { STAGE_META } from './SorterDashboardScreen';
 
 /**
- * Orders whose Send Pending Items button the Sorter has tapped in this run of
- * the app. Together with the server's `pending_items_sent` (pending items
+ * Orders whose Send Pending Items button the Sorter has tapped, or which the
+ * Sorter has sent Out for Delivery, in this run of the app. Together with the server's `pending_items_sent` (pending items
  * actually sent in a later batch, which survives a restart) this is what
  * enables the order's Dispatched Gate Pass.
  */
@@ -940,8 +940,23 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
     setDispatchRemainingOpen(true);
   };
 
-  /** Enabled once Send Pending Items was tapped, or pending items were sent. */
-  const gatePassEnabled = sendPendingTapped || Boolean(order?.pending_items_sent);
+  /** OUT FOR DELIVERY done for this order — also enables its Dispatched Gate Pass. */
+  const markDispatchedForGatePass = () => {
+    sendPendingTappedOrders.add(String(orderId));
+    setSendPendingTapped(true);
+  };
+
+  /**
+   * Enabled once Send Pending Items or Out for Delivery was used for this
+   * order: tapped in this run of the app, or — after a restart — pending
+   * items already sent, or the order already out for delivery. A Delivered
+   * order has its gate pass too.
+   */
+  const gatePassEnabled =
+    sendPendingTapped
+    || Boolean(order?.pending_items_sent)
+    || order?.stage === 'out_for_delivery'
+    || order?.status === 'DELIVERED';
 
   /**
    * THE DISPATCHED GATE PASS for this order.
@@ -1185,7 +1200,15 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
       `Order ${order.order_number}\n\nSet this order to "${action.target}"?`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Confirm', onPress: () => advance(action.target) },
+        {
+          text: 'Confirm',
+          onPress: () =>
+            // OUT FOR DELIVERY, once the server has accepted it, also enables
+            // this order's Dispatched Gate Pass (as Send Pending Items does).
+            action.label === 'OUT FOR DELIVERY'
+              ? advance(action.target, markDispatchedForGatePass)
+              : advance(action.target),
+        },
       ]
     );
   };
@@ -2337,8 +2360,8 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
         </TouchableOpacity>
 
         {/*
-          * DISPATCHED GATE PASS. Disabled until Send Pending Items has been
-          * tapped for this order; enabled for this order after that.
+          * DISPATCHED GATE PASS. Disabled until Send Pending Items or Out
+          * for Delivery has been used for this order; enabled after that.
           */}
         <TouchableOpacity
           style={[
@@ -2362,7 +2385,7 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
         </TouchableOpacity>
         {!gatePassEnabled ? (
           <Text style={styles.gatePassHint}>
-            Available after Send Pending Items is used for this order.
+            Available after Send Pending Items or Out for Delivery is used for this order, or once it is delivered.
           </Text>
         ) : null}
 

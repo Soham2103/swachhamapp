@@ -599,20 +599,26 @@ async function listOrders(
     // the offset a second time and filed every order placed after 18:30 IST
     // under the NEXT day, off the Sorter's Today list. Converting from
     // @@session.time_zone is correct whether the database is set to UTC or IST.
-    dateClause = ` AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) = ?`;
-    params.push(config.BUSINESS_TZ_OFFSET, targetDate);
     /*
-     * TODAY'S ORDERS KEEP EVERY PART-FINISHED ORDER, whatever day it was
-     * placed, for as long as it is Partially Completed — pending pieces are
-     * today's work until they are sent.
+     * TODAY'S REQUESTS KEEP EVERY ORDER THAT IS NOT YET DELIVERED.
+     *
+     * Today's new orders are listed, and so is every outstanding one placed
+     * on an earlier day or scheduled for a slot that has passed — received,
+     * in process, ready, partially completed or out for delivery. The status
+     * clause above already limits the list to the Sorter's own stages, so an
+     * order leaves Today's Requests only when it is delivered and completed
+     * (or cancelled). One query, one row per order, so nothing is listed
+     * twice; the order itself is only read, never changed.
      */
-    if (options.today) {
-      dateClause = ` AND (DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) = ?`
-        + ` OR o.status = 'PARTIALLY_COMPLETED')`;
+    if (!options.today) {
+      dateClause = ` AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) = ?`;
+      params.push(config.BUSINESS_TZ_OFFSET, targetDate);
     }
   }
 
-  const limit = Math.min(Math.max(options.limit ?? 200, 1), 500);
+  // Today's Requests now carries every outstanding order, so it gets the
+  // full cap rather than one day's worth.
+  const limit = Math.min(Math.max(options.limit ?? (options.today ? 500 : 200), 1), 500);
 
   const result = await query<any>(
     `${ORDER_SELECT}
