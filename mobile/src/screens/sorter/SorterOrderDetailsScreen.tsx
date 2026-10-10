@@ -983,6 +983,11 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
             item_name: item.item_name,
             ordered_quantity: ordered,
             dispatched_quantity: dispatched,
+            // The latest batch only: 0 for an item not in it, null when the
+            // batch is not known (printed as a dash).
+            batch_quantity: current.last_batch
+              ? Number(current.last_batch.quantities[item.id] ?? 0)
+              : null,
           };
         }),
       });

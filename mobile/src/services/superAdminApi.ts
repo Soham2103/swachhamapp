@@ -3057,14 +3057,37 @@ const superAdminApi = {
    * is why this hands back a URL rather than the bytes — see `authHeader`.
    */
   kgReportPdfUrl: (
-    report: 'hotel-monthly' | 'item-monthly' | 'hotel-item' | 'day-wise' | 'hotel-daily',
-    params: KgReportParams = {}
+    report:
+      | 'total' | 'business' | 'items'
+      | 'hotel-monthly' | 'item-monthly' | 'hotel-item' | 'day-wise' | 'hotel-daily',
+    params: KgReportParams & { sort?: string } = {}
   ): string => {
     const query = Object.entries(params)
       .filter(([, value]) => value !== undefined && value !== null && value !== '')
       .map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`)
       .join('&');
     return `${API_BASE_URL}/api/super-admin/reports/kg/${report}.pdf${query ? `?${query}` : ''}`;
+  },
+
+  /**
+   * The URL a KG report's Excel file is downloaded from.
+   *
+   * Built by the server from the same report and the same filters as the
+   * screen (and as the PDF), so the worksheet holds the figures on screen.
+   * `business` is the Per Customer KG report; its customer goes as
+   * `business_id`, like the other KG filters.
+   */
+  kgReportXlsxUrl: (
+    report:
+      | 'total' | 'business' | 'items'
+      | 'hotel-monthly' | 'item-monthly' | 'hotel-item' | 'day-wise' | 'hotel-daily',
+    params: Record<string, string | number | null | undefined> = {}
+  ): string => {
+    const query = Object.entries(params)
+      .filter(([, value]) => value !== undefined && value !== null && value !== '')
+      .map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`)
+      .join('&');
+    return `${API_BASE_URL}/api/super-admin/reports/kg/${report}.xlsx${query ? `?${query}` : ''}`;
   },
 
   /**

@@ -19,6 +19,11 @@ export interface DispatchedGatePassRow {
   item_name: string;
   ordered_quantity: number;
   dispatched_quantity: number;
+  /**
+   * Dispatched in THIS (the latest) batch only — not the running total and
+   * not the order quantity. Null when the batch is not known.
+   */
+  batch_quantity?: number | null;
 }
 
 export interface DispatchedGatePassDocument {
@@ -77,8 +82,8 @@ const DOC_OPEN = `<!DOCTYPE html><html><head><meta charset="utf-8" />
   .items td { padding: 8px; border-bottom: 1px solid #EDF2EF; vertical-align: top; font-size: 12px; }
   .items tfoot td { font-weight: 700; border-top: 2px solid #D8E6DD; border-bottom: none; }
   .num, .items th.num { text-align: right; white-space: nowrap; }
-  .col-item { width: 46%; }
-  .col-qty { width: 18%; }
+  .col-item { width: 36%; }
+  .col-qty { width: 16%; }
   .pending { color: #B45309; font-weight: 700; }
   .wrap { word-break: break-word; overflow-wrap: anywhere; }
   .empty { font-size: 12px; color: #6B7280; margin: 10px 0 0; }
@@ -99,9 +104,13 @@ export function buildDispatchedGatePassPdfHtml(
       ordered: sum.ordered + row.ordered_quantity,
       dispatched: sum.dispatched + row.dispatched_quantity,
       pending: sum.pending + pendingOf(row),
+      batch: sum.batch + (row.batch_quantity ?? 0),
     }),
-    { ordered: 0, dispatched: 0, pending: 0 }
+    { ordered: 0, dispatched: 0, pending: 0, batch: 0 }
   );
+  const batchKnown = data.rows.some((row) => row.batch_quantity !== null && row.batch_quantity !== undefined);
+  const batchCell = (value: number | null | undefined) =>
+    value === null || value === undefined ? '—' : escapeHtml(value);
 
   const rows = data.rows
     .map((row) => {
@@ -111,6 +120,7 @@ export function buildDispatchedGatePassPdfHtml(
       <td class="wrap">${escapeHtml(row.item_name)}</td>
       <td class="num">${escapeHtml(row.ordered_quantity)}</td>
       <td class="num">${escapeHtml(row.dispatched_quantity)}</td>
+      <td class="num">${batchCell(row.batch_quantity)}</td>
       <td class="num${pending > 0 ? ' pending' : ''}">${escapeHtml(pending)}</td>
     </tr>`;
     })
@@ -124,6 +134,7 @@ export function buildDispatchedGatePassPdfHtml(
         <th class="col-item">Item Name</th>
         <th class="col-qty num">Ordered Quantity</th>
         <th class="col-qty num">Dispatched Quantity</th>
+        <th class="col-qty num">Dispatch in This Batch</th>
         <th class="col-qty num">Pending Quantity</th>
       </tr>
     </thead>
@@ -134,6 +145,7 @@ export function buildDispatchedGatePassPdfHtml(
         <td>Total</td>
         <td class="num">${escapeHtml(totals.ordered)}</td>
         <td class="num">${escapeHtml(totals.dispatched)}</td>
+        <td class="num">${batchKnown ? escapeHtml(totals.batch) : '—'}</td>
         <td class="num">${escapeHtml(totals.pending)}</td>
       </tr>
     </tfoot>

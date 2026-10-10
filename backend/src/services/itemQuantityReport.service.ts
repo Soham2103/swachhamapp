@@ -18,6 +18,8 @@ import {
  * readers of a customer's state agreeing about the CGST/SGST split.
  */
 import { stateKey } from './gstReport.service';
+// The Invoice PDF's own whole-rupee rule, so the Rounding line is the same.
+import { wholeRupees } from './pdfTheme';
 
 /**
  * THE DAY-WISE ITEM QUANTITY REPORT.
@@ -197,6 +199,23 @@ export interface ItemQuantityReport {
     intra_state: boolean;
     /** True when these came from an issued invoice rather than arithmetic. */
     from_issued_invoice: boolean;
+    /**
+     * THE STARTING AMOUNT: the Order Summary's own Total Amount
+     * (`amount_total`, quantity x rate, ex-tax) — not the invoice's taxable
+     * amount.
+     */
+    total_amount: number;
+    /** The billing-cycle invoice's discount %, when one was applied; else 0. */
+    discount_percent: number;
+    /** That discount on `total_amount`; 0 when none applies. */
+    discount_amount: number;
+    /**
+     * What rounding the total to whole rupees takes off (or adds, negative),
+     * exactly as the Invoice PDF prints it: grand_total − wholeRupees(grand_total).
+     */
+    rounding: number;
+    /** The payable figure in whole rupees: grand_total − rounding. */
+    rounded_total: number;
   };
 }
 
@@ -504,6 +523,34 @@ async function resolveTax(
    */
   const intraState = !customerState || stateKey(customerState) === stateKey(supplierState);
 
+  /*
+   * TOTAL AMOUNT − DISCOUNT + CGST + SGST, THEN THE INVOICE'S ROUNDING.
+   *
+   * `start` is always this summary's own Total Amount. The discount is the
+   * billing-cycle invoice's, taken only when that invoice applied one; the
+   * rounding is the Invoice PDF's (`wholeRupees`), so the two documents land
+   * on the same whole-rupee total.
+   */
+  const finish = (
+    start: number,
+    discountPercent: number,
+    discountAmount: number,
+    taxable: number,
+    tax: number,
+    issued: boolean
+  ) => {
+    const base = split(taxable, tax, issued);
+    const roundedTotal = wholeRupees(base.grand_total);
+    return {
+      ...base,
+      total_amount: money(start),
+      discount_percent: discountAmount > 0 ? discountPercent : 0,
+      discount_amount: money(discountAmount),
+      rounding: Math.round((base.grand_total - roundedTotal) * 100) / 100,
+      rounded_total: roundedTotal,
+    };
+  };
+
   const split = (taxable: number, tax: number, issued: boolean) => {
     const half = money(tax / 2);
     return {
@@ -534,13 +581,42 @@ async function resolveTax(
       || (await findInvoiceForPeriod(businessId, from, to, laundryType, true));
 
     if (ref) {
-      const stored = await query<{ taxable_amount: number; tax_amount: number }>(
-        `SELECT taxable_amount, tax_amount FROM business_invoices WHERE id = ?`,
+      const stored = await query<{
+        taxable_amount: number;
+        tax_amount: number;
+        subtotal_amount: number | null;
+        discount_percent: number | null;
+      }>(
+        `SELECT taxable_amount, tax_amount, subtotal_amount, discount_percent
+           FROM business_invoices WHERE id = ?`,
         [String(ref.id)]
       );
       const row = stored.rows[0];
       if (row && row.taxable_amount !== null && row.tax_amount !== null) {
-        return split(Number(row.taxable_amount), Number(row.tax_amount), true);
+        const start = money(amountTotal);
+        const invoiceTaxable = money(Number(row.taxable_amount));
+        const invoiceTax = money(Number(row.tax_amount));
+        const pct = Number(row.discount_percent || 0);
+        const invoiceSubtotal =
+          row.subtotal_amount === null || row.subtotal_amount === undefined
+            ? null
+            : money(Number(row.subtotal_amount));
+
+        // The same orders as the invoice: its own discount and tax, exactly.
+        if (invoiceSubtotal !== null && invoiceSubtotal === start) {
+          const discount = money(invoiceSubtotal - invoiceTaxable);
+          return finish(start, pct, discount > 0 ? discount : 0, invoiceTaxable, invoiceTax, true);
+        }
+        // Total Amount already equals the invoice's discounted figure: the
+        // discount is already in it, so it is not taken off a second time.
+        if (pct > 0 && invoiceTaxable === start) {
+          return finish(start, pct, 0, invoiceTaxable, invoiceTax, true);
+        }
+        // Otherwise the invoice's discount % (if any) and the invoice's tax
+        // arithmetic, applied to this summary's Total Amount.
+        const discount = pct > 0 ? money((start * pct) / 100) : 0;
+        const taxable = money(start - discount);
+        return finish(start, pct, discount, taxable, money((taxable * gstRate) / 100), false);
       }
     }
   } catch (error) {
@@ -555,6 +631,6 @@ async function resolveTax(
     );
   }
 
-  // No invoice yet: what one raised now would charge.
-  return split(amountTotal, money((amountTotal * gstRate) / 100), false);
+  // No invoice yet: no discount was applied, so none is taken off.
+  return finish(amountTotal, 0, 0, money(amountTotal), money((money(amountTotal) * gstRate) / 100), false);
 }

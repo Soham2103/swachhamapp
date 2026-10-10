@@ -63,20 +63,40 @@ function requireId(value: unknown, what: string): string {
 }
 
 /**
- * The establishment's PARTIALLY COMPLETED orders only — the Order Number
- * filter's list. Newest first.
+ * The Order Number filter's list: the establishment's orders that ARE
+ * partially pending now, or WERE at any earlier point — including ones that
+ * have since been fully dispatched. An order that was never partially
+ * pending is not listed. Newest first.
+ *
+ * "Was partially pending" is read from the records the dispatch flow already
+ * writes: the order's status history passing through PARTIALLY_COMPLETED, or
+ * a later dispatch batch / delivery round (Send Remaining Items). Cancelled
+ * orders are left out.
  */
 export async function listPartiallyCompletedOrders(
   businessIdInput: unknown
-): Promise<Array<{ id: string; order_number: string; order_date: string }>> {
+): Promise<Array<{ id: string; order_number: string; order_date: string; pending_now: boolean }>> {
   const businessId = requireId(businessIdInput, 'an establishment');
+  const schemaReady = await ensurePartialDispatchSchema();
   const result = await query<any>(
-    `SELECT o.id, o.order_number,
+    `SELECT o.id, o.order_number, o.status,
             DATE_FORMAT(CONVERT_TZ(o.created_at, @@session.time_zone, ?), ${DATE_FMT}) AS order_date
        FROM orders o
        JOIN business_users bu ON bu.id = o.business_user_id
       WHERE bu.business_id = ?
-        AND o.status = 'PARTIALLY_COMPLETED'
+        AND o.status <> 'CANCELLED'
+        AND (
+              o.status = 'PARTIALLY_COMPLETED'
+              OR EXISTS (SELECT 1 FROM order_status_history h
+                          WHERE h.order_id = o.id AND h.status = 'PARTIALLY_COMPLETED')
+              ${schemaReady
+                ? `OR EXISTS (SELECT 1 FROM rider_jobs j
+                               WHERE j.order_id = o.id AND j.job_type = 'DELIVERY'
+                                 AND j.dispatch_round > 1)
+                   OR EXISTS (SELECT 1 FROM dispatch_batch_items bi
+                               WHERE bi.order_id = o.id AND bi.dispatch_round > 1)`
+                : ''}
+            )
       ORDER BY o.created_at DESC, o.id DESC`,
     [config.BUSINESS_TZ_OFFSET, businessId]
   );
@@ -84,6 +104,8 @@ export async function listPartiallyCompletedOrders(
     id: String(r.id),
     order_number: String(r.order_number),
     order_date: r.order_date || '',
+    // Still partially pending today, or only in the past.
+    pending_now: String(r.status) === 'PARTIALLY_COMPLETED',
   }));
 }
 

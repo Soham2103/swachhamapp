@@ -196,6 +196,9 @@ function chunkDates(dates: string[], perBlock: number): string[][] {
   return blocks;
 }
 
+/** The column separators: light enough for the rows, visible on the heading band. */
+const GRID_LINE = '#C3CEC8';
+
 export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     /*
@@ -537,7 +540,35 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
       });
       const blockHeadH = HEAD_H + orderStackH;
 
+      /*
+       * VERTICAL LINES BETWEEN THE COLUMNS.
+       *
+       * One line at every column edge — the item name, each date, and the
+       * Total / Rate / Amount columns — drawn over each stretch of the table
+       * that sits on one page (heading to last row drawn), so a table that
+       * continues onto the next page gets its own lines there too. The rows,
+       * their order and the horizontal rules are untouched; every figure is
+       * already inset from its column's edge, so no line runs through one.
+       */
+      const columnXs = Array.from(new Set([
+        left,
+        left + ITEM_W,
+        ...blockDates.map((_, i) => left + ITEM_W + (i + 1) * DATE_W),
+        ...(isLastBlock ? [closingX + TOTAL_W, closingX + TOTAL_W + RATE_W, left + tableW] : []),
+      ]));
+      let segTop: number | null = null;
+      const closeSegment = () => {
+        if (segTop !== null && y > segTop) {
+          doc.save();
+          doc.strokeColor(GRID_LINE).lineWidth(0.5);
+          for (const x of columnXs) doc.moveTo(x, segTop).lineTo(x, y).stroke();
+          doc.restore();
+        }
+        segTop = null;
+      };
+
       const head = (top: number): number => {
+        if (segTop === null) segTop = top;
         doc.rect(left, top, tableW, blockHeadH).fill(THEME.PRIMARY);
         doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(headFont);
         doc.text('Item Name', left + 6, top + 5, {
@@ -674,6 +705,7 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
       report.rows.forEach((row, index) => {
         // A continued table keeps its headings, so page two is still readable.
         if (y + ROW_H > bottomLimit) {
+          closeSegment();
           doc.addPage();
           y = MARGIN;
           y = head(y);
@@ -720,6 +752,7 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
 
       // ---- TOTAL row, the way the reference sheet closes the sheet ----
       if (y + ROW_H + 4 > bottomLimit) {
+        closeSegment();
         doc.addPage();
         y = MARGIN;
         y = head(y);
@@ -770,6 +803,7 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
        * quantity) is not counted. From the same rows as the grid above.
        */
       if (y + ROW_H + 4 > bottomLimit) {
+        closeSegment();
         doc.addPage();
         y = MARGIN;
         y = head(y);
@@ -819,6 +853,7 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
        * have the sheet charging it twice.
        */
       if (y + ROW_H + 4 > bottomLimit) {
+        closeSegment();
         doc.addPage();
         y = MARGIN;
         y = head(y);
@@ -879,6 +914,7 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
       }
       y += ROW_H + 2;
 
+      closeSegment();
       doc.strokeColor(THEME.PRIMARY).lineWidth(1)
         .moveTo(left, y).lineTo(left + tableW, y).stroke();
       y += BLOCK_GAP;
@@ -946,7 +982,7 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
       y += strong ? 16 : 13;
     };
 
-    if (y + 90 > bottomLimit) {
+    if (y + 115 > bottomLimit) {
       doc.addPage();
       y = MARGIN;
     }
@@ -955,13 +991,26 @@ export function renderItemQuantityReportPdf(report: ItemQuantityReport): Promise
       .strokeColor(THEME.RULE).lineWidth(0.5).stroke();
     y += 6;
 
-    taxRow('Taxable Value', inr(tax.taxable_value));
+    /*
+     * TOTAL AMOUNT − DISCOUNT + CGST + SGST, then ROUNDING, then TOTAL.
+     *
+     * Starts from this sheet's own Total Amount (the figure closing the
+     * Amount column above). The discount line appears only when the
+     * billing-cycle invoice applied one, and is not taken twice. Rounding is
+     * the Invoice PDF's own line — grand total less the whole-rupee total —
+     * so this block reconciles with the invoice's rounded final total.
+     */
+    taxRow('Total Amount', inr(tax.total_amount ?? report.amount_total));
+    if ((tax.discount_amount ?? 0) > 0) {
+      taxRow(`Less ${tax.discount_percent}% discount`, `- ${inr(tax.discount_amount)}`);
+    }
     if (tax.intra_state) {
       taxRow(`CGST @ ${tax.gst_rate / 2}%`, inr(tax.cgst));
       taxRow(`SGST @ ${tax.gst_rate / 2}%`, inr(tax.sgst));
     } else {
       taxRow(`IGST @ ${tax.gst_rate}%`, inr(tax.igst));
     }
+    taxRow('Rounding', inr(tax.rounding ?? 0));
 
     doc.moveTo(taxLeft, y).lineTo(left + width, y)
       .strokeColor(THEME.PRIMARY).lineWidth(1).stroke();

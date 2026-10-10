@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import * as XLSX from 'xlsx';
 import {
   THEME, LOGO_SIZE, logoPath, drawPageWatermark, safeFileNamePart,
 } from './pdfTheme';
@@ -20,15 +21,36 @@ import {
  */
 
 const MARGIN = 20;
-const HEAD_H = 22;
-const ROW_H = 16;
+/** Shortest a body row is drawn; rows with wrapped names grow from here. */
+const ROW_MIN_H = 16;
+/** Shortest the heading band is drawn; wrapped headings grow from here. */
+const HEAD_MIN_H = 20;
 /** Room the footer note needs, measured from what it draws. */
 const FOOT_H = 30;
+/** Inner padding on either side of every cell. */
+const PAD_X = 4;
+const PAD_Y = 4;
+/** Body, totals and heading type sizes. */
+const BODY_PT = 7.5;
+const HEAD_PT = 7;
+/** A figure is shrunk to fit its column, never cut, and never below this. */
+const MIN_PT = 5;
+/** Narrowest a figure column is ever drawn, so it stays readable. */
+const MIN_VALUE_W = 26;
+/** Column rules, the same soft grey-green the Order Summary uses. */
+const GRID_LINE = '#C3CEC8';
+
+const PORTRAIT_W = 595.28;
+const LANDSCAPE_W = 841.89;
 
 /** A column of the table, and how its cells are aligned. */
 export interface ReportColumn {
   label: string;
-  /** Points. The caller sizes the columns it knows the content of. */
+  /**
+   * Points. For a text column it is the widest the column is allowed to be
+   * (long names wrap inside it); figure columns are sized from the figures
+   * they actually hold, so this is only a hint for them.
+   */
   width: number;
   align?: 'left' | 'right';
 }
@@ -45,181 +67,316 @@ export interface ReportTable {
   rows: string[][];
   /** The banded row at the foot, when the report has one. */
   totalsRow?: string[];
+  /**
+   * How many leading columns name the row (Hotel Name, Item Name). When the
+   * table is too wide for one page width it is printed in parts, and these
+   * columns are repeated at the left of every part so each row can still be
+   * read on its own. Defaults to 1.
+   */
+  keyColumns?: number;
 }
 
 /**
- * The page a table of this width needs.
+ * Renders a KG report table.
  *
- * PORTRAIT UNLESS IT CANNOT FIT. A day-wise list is four columns and reads
- * better tall; a hotel-by-item grid can be forty columns and needs the
- * landscape width. The orientation is therefore chosen from the content
- * rather than fixed, and stated on the document.
+ * LAYOUT, IN ORDER:
+ *  1. Every column is measured from what it will actually print — figures
+ *     at their own width, names up to the column's allowed width (longer
+ *     names wrap onto a second line rather than being cut).
+ *  2. Portrait if that fits, landscape if not.
+ *  3. If even landscape is too narrow for every column at a readable size,
+ *     the figure columns are split into parts of about equal size, each
+ *     printed with the row names repeated on the left and the Total column
+ *     in the last part — never squeezed until the figures overlap.
+ *  4. Every part is stretched to the page width, ruled with a vertical line
+ *     between every column, and its heading repeated on each new page.
  */
-function pageFor(totalWidth: number): { layout: 'portrait' | 'landscape'; width: number } {
-  const PORTRAIT = 595.28;
-  const LANDSCAPE = 841.89;
-  return totalWidth + MARGIN * 2 <= PORTRAIT
-    ? { layout: 'portrait', width: PORTRAIT }
-    : { layout: 'landscape', width: LANDSCAPE };
-}
-
 export function renderKgReportPdf(table: ReportTable): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const rawContentW = table.columns.reduce((sum, column) => sum + column.width, 0);
-    const page = pageFor(rawContentW);
-    const maxPrintableW = page.width - MARGIN * 2;
-
-    // Dynamically scale columns so the table fits the page width perfectly
-    const scale = rawContentW > maxPrintableW || (table.columns.length <= 6 && rawContentW < maxPrintableW)
-      ? maxPrintableW / Math.max(1, rawContentW)
-      : 1;
-
-    const scaledColumns: ReportColumn[] = table.columns.map((c) => ({
-      ...c,
-      width: Math.floor(c.width * scale),
-    }));
-    const contentW = scaledColumns.reduce((sum, column) => sum + column.width, 0);
-
-    const doc = new PDFDocument({
-      size: 'A4',
-      layout: page.layout,
-      margin: MARGIN,
-      autoFirstPage: false,
-    });
-    // The watermark is attached before any page exists, so page one carries it
-    // exactly as every later page does.
-    doc.on('pageAdded', () => drawPageWatermark(doc));
-    doc.addPage();
-
+    const doc = new PDFDocument({ size: 'A4', margin: MARGIN, autoFirstPage: false });
     const chunks: Buffer[] = [];
     doc.on('data', (chunk: Buffer) => chunks.push(chunk));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    const left = MARGIN;
-    const right = doc.page.width - MARGIN;
-    const width = right - left;
-    const bottomLimit = doc.page.height - MARGIN - FOOT_H;
+    try {
+      layOut(doc, table);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    doc.end();
+  });
+}
 
-    // ---- Title band ----
-    doc.rect(left, MARGIN, width, 24).fill(THEME.PRIMARY);
-    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(13)
-      .text(table.title, left, MARGIN + 6, { width, align: 'center' });
+function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
+  const columns = table.columns;
+  const count = columns.length;
+  const cellOf = (row: string[] | undefined, index: number) => String(row?.[index] ?? '');
+  const isRight = (index: number) => columns[index].align === 'right';
 
-    let y = MARGIN + 34;
+  // ---- 1. Measure every column ----
+  const widestWord = (text: string) =>
+    text.split(/\s+/).reduce((max, word) => Math.max(max, doc.widthOfString(word)), 0);
 
-    const logo = logoPath();
-    if (logo) {
-      try {
-        doc.image(logo, left, y, { fit: [LOGO_SIZE, LOGO_SIZE] });
-      } catch {
-        // A missing or unreadable mark must never cost the report.
-      }
+  const minWidths = columns.map((column, index) => {
+    doc.font('Helvetica-Bold').fontSize(HEAD_PT);
+    // A heading may wrap, but a single word of it should not be broken.
+    const headWord = Math.min(widestWord(column.label), 70) + PAD_X * 2;
+
+    if (isRight(index)) {
+      doc.font('Helvetica').fontSize(BODY_PT);
+      let widest = 0;
+      for (const row of table.rows) widest = Math.max(widest, doc.widthOfString(cellOf(row, index)));
+      doc.font('Helvetica-Bold');
+      if (table.totalsRow) widest = Math.max(widest, doc.widthOfString(cellOf(table.totalsRow, index)));
+      return Math.ceil(Math.max(MIN_VALUE_W, headWord, widest + PAD_X * 2));
     }
 
-    const textX = left + (logo ? LOGO_SIZE + 12 : 0);
-    doc.fillColor(THEME.TEXT).font('Helvetica').fontSize(9)
-      .text(table.subtitle, textX, y + 4, { width: width - (textX - left) });
+    // A text column: as wide as its longest entry, up to the caller's limit.
+    doc.font('Helvetica').fontSize(BODY_PT);
+    let natural = 0;
+    let longestWord = 0;
+    for (const row of table.rows) {
+      const text = cellOf(row, index);
+      natural = Math.max(natural, doc.widthOfString(text));
+      longestWord = Math.max(longestWord, widestWord(text));
+    }
+    doc.font('Helvetica-Bold');
+    if (table.totalsRow) natural = Math.max(natural, doc.widthOfString(cellOf(table.totalsRow, index)));
+    const cap = Math.max(40, column.width);
+    const wanted = Math.max(natural, Math.min(longestWord, cap)) + PAD_X * 2;
+    return Math.ceil(Math.max(40, headWord, Math.min(wanted, cap)));
+  });
 
-    y = Math.max(doc.y, y + (logo ? LOGO_SIZE : 0));
+  // ---- 2 & 3. Page, and parts when one page width is not enough ----
+  const sum = (indexes: number[]) => indexes.reduce((total, i) => total + minWidths[i], 0);
+  const all = columns.map((_, i) => i);
+  const portraitW = PORTRAIT_W - MARGIN * 2;
+  const landscapeW = LANDSCAPE_W - MARGIN * 2;
+  const layout: 'portrait' | 'landscape' = sum(all) <= portraitW ? 'portrait' : 'landscape';
+  const pageW = layout === 'portrait' ? portraitW : landscapeW;
 
-    // Render Filter Highlights (Green Banner Boxes)
-    if (table.highlights && table.highlights.length > 0) {
-      y += 6;
-      for (const hl of table.highlights) {
-        const BANNER_H = 18;
-        doc.rect(textX, y, width - (textX - left), BANNER_H).fill('#E8F3EC');
-        doc.rect(textX, y, 4, BANNER_H).fill('#2B6B4C');
-        doc.fillColor('#2B6B4C').font('Helvetica-Bold').fontSize(8.5)
-          .text(hl, textX + 10, y + 4, { width: width - (textX - left) - 14, lineBreak: false, ellipsis: true });
-        y += BANNER_H + 4;
+  const keyCount = Math.max(0, Math.min(count - 1, table.keyColumns ?? 1));
+  const keys = all.slice(0, keyCount);
+  const values = all.slice(keyCount);
+
+  let parts: number[][] = [all];
+  if (sum(all) > pageW && values.length > 1) {
+    const room = pageW - sum(keys);
+    // How many parts the figures need, packed greedily…
+    let needed = 1;
+    let used = 0;
+    for (const i of values) {
+      if (used > 0 && used + minWidths[i] > room) { needed += 1; used = 0; }
+      used += minWidths[i];
+    }
+    // …then shared out evenly, so no part is a lonely column or two.
+    for (let n = needed; n <= values.length; n += 1) {
+      const size = Math.ceil(values.length / n);
+      const split: number[][] = [];
+      for (let start = 0; start < values.length; start += size) {
+        split.push(values.slice(start, start + size));
+      }
+      if (split.every((part) => sum(part) <= room)) {
+        parts = split.map((part) => [...keys, ...part]);
+        break;
       }
     }
+  }
 
-    y += 4;
-    doc.moveTo(left, y).lineTo(right, y).strokeColor(THEME.PRIMARY).lineWidth(1).stroke();
-    y += 10;
+  // ---- 4. Draw ----
+  doc.on('pageAdded', () => drawPageWatermark(doc));
+  doc.addPage({ size: 'A4', layout, margin: MARGIN });
 
-    /** One cell, clipped to its column so a long name cannot cross into the next. */
-    const cell = (
-      text: string, x: number, top: number, column: ReportColumn, size: number
+  const left = MARGIN;
+  const right = doc.page.width - MARGIN;
+  const width = right - left;
+  const bottomLimit = () => doc.page.height - MARGIN - FOOT_H;
+
+  // Title band
+  doc.rect(left, MARGIN, width, 24).fill(THEME.PRIMARY);
+  doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(13)
+    .text(table.title, left, MARGIN + 6, { width, align: 'center' });
+
+  let y = MARGIN + 34;
+
+  const logo = logoPath();
+  if (logo) {
+    try {
+      doc.image(logo, left, y, { fit: [LOGO_SIZE, LOGO_SIZE] });
+    } catch {
+      // A missing or unreadable mark must never cost the report.
+    }
+  }
+
+  const textX = left + (logo ? LOGO_SIZE + 12 : 0);
+  doc.fillColor(THEME.TEXT).font('Helvetica').fontSize(9)
+    .text(table.subtitle, textX, y + 4, { width: width - (textX - left) });
+  y = Math.max(doc.y, y + (logo ? LOGO_SIZE : 0));
+
+  // Filter highlights (green banner boxes)
+  if (table.highlights && table.highlights.length > 0) {
+    y += 6;
+    for (const hl of table.highlights) {
+      const BANNER_H = 18;
+      doc.rect(textX, y, width - (textX - left), BANNER_H).fill('#E8F3EC');
+      doc.rect(textX, y, 4, BANNER_H).fill('#2B6B4C');
+      doc.fillColor('#2B6B4C').font('Helvetica-Bold').fontSize(8.5)
+        .text(hl, textX + 10, y + 4, { width: width - (textX - left) - 14, lineBreak: false, ellipsis: true });
+      y += BANNER_H + 4;
+    }
+  }
+
+  y += 4;
+  doc.moveTo(left, y).lineTo(right, y).strokeColor(THEME.PRIMARY).lineWidth(1).stroke();
+  y += 10;
+
+  parts.forEach((part, partIndex) => {
+    // Stretch this part to the page width, keeping the measured proportions.
+    const natural = sum(part);
+    const stretch = width / Math.max(1, natural);
+    const widths = part.map((i) => minWidths[i] * stretch);
+    const xs: number[] = [];
+    let edge = left;
+    for (const w of widths) { xs.push(edge); edge += w; }
+    const tableW = edge - left;
+
+    /** Measured height of a text in a column of this part. */
+    const textHeight = (text: string, w: number) =>
+      text === '' ? 0 : doc.heightOfString(text, { width: Math.max(4, w - PAD_X * 2) });
+
+    /** One cell: text columns wrap, figures shrink to fit; nothing is cut. */
+    const drawCell = (
+      text: string, k: number, top: number, rowH: number, bold: boolean, size: number, color: string
     ) => {
-      doc.fontSize(size);
-      doc.text(text, x + 4, top, {
-        width: Math.max(6, column.width - 8),
-        align: column.align === 'right' ? 'right' : 'left',
-        lineBreak: false,
-        ellipsis: true,
-      });
+      if (text === '') return;
+      const index = part[k];
+      const inner = Math.max(4, widths[k] - PAD_X * 2);
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fillColor(color);
+      if (isRight(index)) {
+        let pt = size;
+        doc.fontSize(pt);
+        while (pt > MIN_PT && doc.widthOfString(text) > inner) {
+          pt -= 0.25;
+          doc.fontSize(pt);
+        }
+        const h = doc.currentLineHeight();
+        doc.text(text, xs[k] + PAD_X, top + (rowH - h) / 2, {
+          width: inner, align: 'right', lineBreak: false,
+        });
+      } else {
+        doc.fontSize(size);
+        const h = doc.heightOfString(text, { width: inner });
+        doc.text(text, xs[k] + PAD_X, top + Math.max(PAD_Y, (rowH - h) / 2), {
+          width: inner, align: 'left',
+        });
+      }
     };
 
-    /** The heading band, repeated at the top of every page the table runs to. */
-    const head = (top: number): number => {
-      doc.rect(left, top, contentW, HEAD_H).fill(THEME.PRIMARY);
-      doc.fillColor('#FFFFFF').font('Helvetica-Bold');
-      let x = left;
-      for (const column of scaledColumns) {
-        cell(column.label, x, top + 7, column, 7.5);
-        x += column.width;
+    // Heading band height, measured from the wrapped labels.
+    doc.font('Helvetica-Bold').fontSize(HEAD_PT);
+    const headH = Math.max(
+      HEAD_MIN_H,
+      ...part.map((index, k) => textHeight(columns[index].label, widths[k]) + PAD_Y * 2)
+    );
+
+    /** The vertical rules of the stretch of table drawn on this page. */
+    let segTop = y;
+    const closeSegment = (bottom: number) => {
+      if (bottom <= segTop) return;
+      doc.save();
+      doc.strokeColor(GRID_LINE).lineWidth(0.5);
+      for (let k = 1; k < xs.length; k += 1) {
+        doc.moveTo(xs[k], segTop).lineTo(xs[k], bottom).stroke();
       }
-      return top + HEAD_H;
+      doc.strokeColor(THEME.RULE).lineWidth(0.75);
+      doc.rect(left, segTop, tableW, bottom - segTop).stroke();
+      doc.restore();
     };
 
-    y = head(y);
-
-    table.rows.forEach((row, index) => {
-      if (y + ROW_H > bottomLimit) {
-        doc.addPage();
-        y = MARGIN;
-        y = head(y);
-      }
-      if (index % 2 === 1) doc.rect(left, y, contentW, ROW_H).fill(THEME.ZEBRA);
-
-      doc.fillColor(THEME.TEXT).font('Helvetica');
-      let x = left;
-      scaledColumns.forEach((column, columnIndex) => {
-        cell(row[columnIndex] ?? '', x, y + 5, column, 8);
-        x += column.width;
+    const head = () => {
+      segTop = y;
+      doc.rect(left, y, tableW, headH).fill(THEME.PRIMARY);
+      doc.font('Helvetica-Bold').fontSize(HEAD_PT);
+      part.forEach((index, k) => {
+        const label = columns[index].label;
+        const inner = Math.max(4, widths[k] - PAD_X * 2);
+        const h = doc.heightOfString(label, { width: inner });
+        doc.fillColor('#FFFFFF').text(label, xs[k] + PAD_X, y + (headH - h) / 2, {
+          width: inner, align: isRight(index) ? 'right' : 'left',
+        });
       });
+      y += headH;
+    };
 
-      y += ROW_H;
-      doc.strokeColor(THEME.RULE).lineWidth(0.5)
-        .moveTo(left, y).lineTo(left + contentW, y).stroke();
-    });
+    const newPage = () => {
+      closeSegment(y);
+      doc.addPage({ size: 'A4', layout, margin: MARGIN });
+      y = MARGIN;
+    };
 
-    // ---- Totals, banded the way the grids band them on screen ----
-    if (table.totalsRow) {
-      if (y + ROW_H + 4 > bottomLimit) {
-        doc.addPage();
-        y = MARGIN;
-        y = head(y);
-      }
-      doc.rect(left, y, contentW, ROW_H + 2).fill(THEME.BAND);
-      doc.fillColor(THEME.TEXT).font('Helvetica-Bold');
-      let x = left;
-      scaledColumns.forEach((column, columnIndex) => {
-        cell(table.totalsRow![columnIndex] ?? '', x, y + 6, column, 8);
-        x += column.width;
-      });
-      y += ROW_H + 2;
-      doc.strokeColor(THEME.PRIMARY).lineWidth(1)
-        .moveTo(left, y).lineTo(left + contentW, y).stroke();
-    }
-
-    if (y + 25 > bottomLimit) {
-      doc.addPage();
+    // A caption naming the part, when the table is printed in parts.
+    if (parts.length > 1) {
+      // Named by its figure columns; the closing Total column is not one of them.
+      const named = part.slice(keyCount).filter((i, _k, list) => !(i === count - 1 && list.length > 1));
+      const first = columns[named[0]]?.label ?? '';
+      const last = columns[named[named.length - 1]]?.label ?? '';
+      const caption = `Part ${partIndex + 1} of ${parts.length}:  ${first}${first !== last ? `  to  ${last}` : ''}`;
+      if (y + 14 + headH + ROW_MIN_H * 2 > bottomLimit()) { doc.addPage({ size: 'A4', layout, margin: MARGIN }); y = MARGIN; }
+      doc.fillColor(THEME.PRIMARY).font('Helvetica-Bold').fontSize(8.5)
+        .text(caption, left, y, { width, lineBreak: false, ellipsis: true });
+      y += 14;
+    } else if (y + headH + ROW_MIN_H * 2 > bottomLimit()) {
+      doc.addPage({ size: 'A4', layout, margin: MARGIN });
       y = MARGIN;
     }
 
-    doc.fillColor(THEME.MUTED).font('Helvetica').fontSize(7.5)
-      .text(
-        'Weights are the kilograms already recorded against the orders in the period stated above. ' +
-          'This sheet reports them; it does not recalculate them.',
-        left, y + 10, { width }
-      );
+    head();
 
-    doc.end();
+    const rowHeight = (row: string[] | undefined, bold: boolean) => {
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(BODY_PT);
+      let h = ROW_MIN_H;
+      part.forEach((index, k) => {
+        if (!isRight(index)) h = Math.max(h, textHeight(cellOf(row, index), widths[k]) + PAD_Y * 2);
+      });
+      return Math.ceil(h);
+    };
+
+    table.rows.forEach((row, rowIndex) => {
+      const h = rowHeight(row, false);
+      if (y + h > bottomLimit()) { newPage(); head(); }
+      if (rowIndex % 2 === 1) doc.rect(left, y, tableW, h).fill(THEME.ZEBRA);
+      part.forEach((index, k) => drawCell(cellOf(row, index), k, y, h, false, BODY_PT, THEME.TEXT));
+      y += h;
+      doc.strokeColor(THEME.RULE).lineWidth(0.5).moveTo(left, y).lineTo(left + tableW, y).stroke();
+    });
+
+    // Totals, banded the way the grids band them on screen
+    if (table.totalsRow) {
+      const h = rowHeight(table.totalsRow, true) + 2;
+      if (y + h > bottomLimit()) { newPage(); head(); }
+      doc.rect(left, y, tableW, h).fill(THEME.BAND);
+      part.forEach((index, k) => drawCell(cellOf(table.totalsRow, index), k, y, h, true, BODY_PT, THEME.TEXT));
+      y += h;
+      doc.strokeColor(THEME.PRIMARY).lineWidth(1).moveTo(left, y).lineTo(left + tableW, y).stroke();
+    }
+
+    closeSegment(y);
+    y += 14;
   });
+
+  if (y + 25 > bottomLimit()) {
+    doc.addPage({ size: 'A4', layout, margin: MARGIN });
+    y = MARGIN;
+  }
+
+  doc.fillColor(THEME.MUTED).font('Helvetica').fontSize(7.5)
+    .text(
+      'Weights are the kilograms already recorded against the orders in the period stated above. ' +
+        'This sheet reports them; it does not recalculate them.',
+      left, y, { width }
+    );
 }
 
 /**
@@ -228,6 +385,65 @@ export function renderKgReportPdf(table: ReportTable): Promise<Buffer> {
  * The same shape the other documents are named in, so a folder of downloads
  * sorts together and the period is visible without opening anything.
  */
-export function kgReportFileName(title: string, from: string, to: string): string {
-  return `${safeFileNamePart(title) || 'KG_Report'}_${from}_to_${to}.pdf`;
+export function kgReportFileName(title: string, from: string, to: string, ext: 'pdf' | 'xlsx' = 'pdf'): string {
+  return `${safeFileNamePart(title) || 'KG_Report'}_${from}_to_${to}.${ext}`;
+}
+
+/** '12.500' -> 12.5 with the format '0.000'; anything else stays text. */
+function asSheetValue(text: string): { v: string | number; z?: string } {
+  const match = /^-?\d+(?:\.(\d+))?$/.exec(text.trim());
+  if (!match) return { v: text };
+  const decimals = match[1]?.length ?? 0;
+  return { v: Number(text), z: decimals > 0 ? `0.${'0'.repeat(decimals)}` : '0' };
+}
+
+/**
+ * The SAME table as a worksheet.
+ *
+ * Built from the very `ReportTable` the PDF is drawn from — so the rows, the
+ * order, the totals and the filters stated at the top are identical. Figures
+ * are written as numbers (with the decimals the report prints), so they can
+ * be added up and sorted in Excel.
+ */
+export function renderKgReportXlsx(table: ReportTable): Buffer {
+  const header = table.columns.map((column) => column.label);
+  const toRow = (row: string[]) => table.columns.map((column, i) => {
+    const text = String(row[i] ?? '');
+    return column.align === 'right' ? asSheetValue(text).v : text;
+  });
+
+  const top: Array<Array<string | number>> = [[table.title], [table.subtitle]];
+  for (const hl of table.highlights ?? []) top.push([hl]);
+  top.push([]);
+
+  const body = table.rows.map(toRow);
+  const aoa: Array<Array<string | number>> = [...top, header, ...body];
+  if (table.totalsRow) aoa.push(toRow(table.totalsRow));
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+
+  // Keep each figure's printed decimals as the cell's number format.
+  const firstDataRow = top.length + 1;
+  const sources = [...table.rows, ...(table.totalsRow ? [table.totalsRow] : [])];
+  sources.forEach((row, r) => {
+    table.columns.forEach((column, c) => {
+      if (column.align !== 'right') return;
+      const { z } = asSheetValue(String(row[c] ?? ''));
+      const ref = XLSX.utils.encode_cell({ r: firstDataRow + r, c });
+      if (z && ws[ref]) ws[ref].z = z;
+    });
+  });
+
+  ws['!cols'] = table.columns.map((column, c) => {
+    const longest = Math.max(
+      column.label.length,
+      ...sources.map((row) => String(row[c] ?? '').length)
+    );
+    return { wch: Math.min(48, Math.max(8, longest + 2)) };
+  });
+
+  const book = XLSX.utils.book_new();
+  const sheetName = (table.title.replace(/[\\/?*[\]:]/g, ' ').trim() || 'KG Report').slice(0, 31);
+  XLSX.utils.book_append_sheet(book, ws, sheetName);
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 }

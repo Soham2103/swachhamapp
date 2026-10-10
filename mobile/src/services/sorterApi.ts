@@ -336,6 +336,8 @@ export interface SorterOrderDetail extends SorterOrderSummary {
   pending_items_sent?: boolean;
   /** When the latest dispatch of this order left the Sorter, or null. */
   last_dispatched_at?: string | null;
+  /** The latest dispatch batch, per order item id (that batch only), or null. */
+  last_batch?: { round: number; quantities: Record<string, number> } | null;
 }
 
 /** What comes back after saving a defective quantity. Pieces, no money. */
@@ -890,6 +892,8 @@ export interface LinenPendingOrderOption {
   order_number: string;
   /** "07 Oct 2026". */
   order_date: string;
+  /** True while still partially pending; false once fully dispatched. */
+  pending_now?: boolean;
 }
 
 /** The Linen Pending Report for one order. See `linenPendingReport.service`. */

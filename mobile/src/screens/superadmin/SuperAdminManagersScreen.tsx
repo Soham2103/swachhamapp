@@ -10,6 +10,7 @@ import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
 import { sa, STATUS_TONE } from './styles';
 import superAdminApi, { ManagerAccount } from '../../services/superAdminApi';
 import PasswordFields, { passwordProblem } from './PasswordFields';
+import StaffEditSheet from './StaffEditSheet';
 
 /**
  * Manager accounts.
@@ -60,6 +61,12 @@ export default function SuperAdminManagersScreen({ navigation }: any) {
 
   /** The manager whose password is being reset, if any. */
   const [resetting, setResetting] = useState<ManagerAccount | null>(null);
+  /**
+   * EDIT A MANAGER: `{}` opens the sheet on the list to select one; an id
+   * opens it straight on that manager. Save goes through the existing
+   * account update, and the list reloads after it.
+   */
+  const [editing, setEditing] = useState<{ id?: string } | null>(null);
 
   return (
     <SafeAreaView style={sa.container} edges={['top']}>
@@ -68,6 +75,14 @@ export default function SuperAdminManagersScreen({ navigation }: any) {
           <Ionicons name="arrow-back" size={22} color={COLORS.TextPrimary} />
         </TouchableOpacity>
         <Text style={sa.headerTitle}>Managers</Text>
+        <TouchableOpacity
+          style={sa.iconBtn}
+          onPress={() => setEditing({})}
+          accessibilityRole="button"
+          accessibilityLabel="Edit a manager"
+        >
+          <Ionicons name="create-outline" size={24} color={COLORS.Primary} />
+        </TouchableOpacity>
         <TouchableOpacity style={sa.iconBtn} onPress={() => setAdding(true)} accessibilityLabel="Add manager">
           <Ionicons name="add-circle" size={26} color={COLORS.Primary} />
         </TouchableOpacity>
@@ -126,11 +141,28 @@ export default function SuperAdminManagersScreen({ navigation }: any) {
                     <Text style={sa.rejectText}>Set new password</Text>
                   </TouchableOpacity>
                 </View>
+                <TouchableOpacity
+                  style={[sa.buttonGhost, { flexDirection: 'row', justifyContent: 'center', gap: 6 }]}
+                  onPress={() => setEditing({ id: m.id })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${m.name || 'this manager'}`}
+                >
+                  <Ionicons name="create-outline" size={18} color={COLORS.Primary} />
+                  <Text style={sa.buttonGhostText}>Edit</Text>
+                </TouchableOpacity>
               </View>
             );
           })}
         </ScrollView>
       )}
+
+      <StaffEditSheet
+        kind="MANAGER"
+        visible={editing !== null}
+        initial={editing?.id ? { id: editing.id } : null}
+        onClose={() => setEditing(null)}
+        onSaved={() => { void load(); }}
+      />
 
       <AddManagerModal
         visible={adding}

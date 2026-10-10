@@ -9,10 +9,10 @@ import {
 import {
   perCustomerKg, totalKg, reportableBusinesses, itemWiseKg,
   hotelMonthlyKg, itemMonthlyKg, hotelItemKg, dayWiseHotelItemKg, hotelDailyKg,
-  PivotReport, scopeLabel,
+  PivotReport, scopeLabel, KgReport, ItemKgReport, DayWiseKgReport,
 } from '../services/kgReport.service';
 import {
-  renderKgReportPdf, kgReportFileName, ReportTable,
+  renderKgReportPdf, renderKgReportXlsx, kgReportFileName, ReportTable,
 } from '../services/kgReportPdf.service';
 import { dMonY } from '../services/pdfTheme';
 import { outstandingReport } from '../services/outstandingReport.service';
@@ -211,6 +211,8 @@ function periodLabel(from: string, to: string): string {
 }
 
 const KG3 = (value: number) => Number(value || 0).toFixed(3);
+/** The Hotelwise Per Day Report prints its weights to two decimals. */
+const KG2 = (value: number) => Number(value || 0).toFixed(2);
 
 async function scopeHighlights(sc: { businessId?: string; laundryType?: string }): Promise<string[]> {
   const highlights: string[] = [];
@@ -239,36 +241,56 @@ function pivotTable(
   report: PivotReport,
   title: string,
   rowHeading: string,
-  highlights: string[] = []
+  highlights: string[] = [],
+  options: {
+    /** How a weight is printed. Three decimals unless the report says otherwise. */
+    format?: (value: number) => string;
+    /**
+     * Whether each column heading carries " KG". The per-day report leaves
+     * it off — thirty-one "01 Sep KG" headings are noise — and says the unit
+     * once in the subtitle instead.
+     */
+    unitInHeadings?: boolean;
+  } = {}
 ): ReportTable {
+  const fmt = options.format ?? KG3;
+  const unit = options.unitInHeadings !== false;
+  // Widths are limits and hints; the renderer measures the figures itself.
   const ROW_W = 150;
-  const available = 841.89 - 40 - ROW_W;
-  const count = report.columns.length + 1; // + the Total column
-  const valueW = Math.max(52, Math.min(92, available / Math.max(1, count)));
+  const VALUE_W = 60;
 
   return {
     title,
     subtitle: `${periodLabel(report.from, report.to)}  ·  ${report.rows.length} rows  ·  ` +
-      `${KG3(report.grand_total_kg)} kg in total`,
+      `${fmt(report.grand_total_kg)} kg in total${unit ? '' : '  ·  all figures in KG'}`,
     highlights,
+    keyColumns: 1,
     columns: [
       { label: rowHeading, width: ROW_W },
       ...report.columns.map((column) => ({
-        label: `${column.label} KG`, width: valueW, align: 'right' as const,
+        label: unit ? `${column.label} KG` : column.label, width: VALUE_W, align: 'right' as const,
       })),
-      { label: 'Total KG', width: valueW, align: 'right' as const },
+      { label: 'Total KG', width: VALUE_W, align: 'right' as const },
     ],
     rows: report.rows.map((row) => [
       row.label,
-      ...report.columns.map((column) => KG3(row.cells[column.key])),
-      KG3(row.total_kg),
+      ...report.columns.map((column) => fmt(row.cells[column.key])),
+      fmt(row.total_kg),
     ]),
     totalsRow: [
       'Total',
-      ...report.columns.map((column) => KG3(report.column_totals[column.key])),
-      KG3(report.grand_total_kg),
+      ...report.columns.map((column) => fmt(report.column_totals[column.key])),
+      fmt(report.grand_total_kg),
     ],
   };
+}
+
+/** The Hotelwise Per Day Report's table: two-decimal weights, days as plain headings. */
+function hotelDailyTable(report: PivotReport, highlights: string[]): ReportTable {
+  return pivotTable(report, 'Hotelwise Per Day Report', 'Hotel Name', highlights, {
+    format: KG2,
+    unitInHeadings: false,
+  });
 }
 
 /** Streams a rendered report, named for what it is and the window it covers. */
@@ -300,10 +322,9 @@ router.get('/reports/kg/hotel-daily.pdf', async (req: Request, res: Response, ne
         400
       );
     }
-    const title = 'Hotelwise Per Day Report';
     const highlights = await scopeHighlights(scope(req));
-    sendPdf(res, await renderKgReportPdf(pivotTable(report, title, 'Hotel Name', highlights)),
-      title, report.from, report.to);
+    const table = hotelDailyTable(report, highlights);
+    sendPdf(res, await renderKgReportPdf(table), table.title, report.from, report.to);
   } catch (error) { next(error); }
 });
 
@@ -342,67 +363,242 @@ router.get('/reports/kg/day-wise', async (req: Request, res: Response, next: Nex
   } catch (error) { next(error); }
 });
 
+/** The Day-wise report's table, shared by its PDF and its worksheet. */
+async function dayWiseTable(
+  report: DayWiseKgReport,
+  sc: { businessId?: string; laundryType?: string }
+): Promise<ReportTable> {
+  const title = 'Day-wise Hotel-wise Item-wise KG';
+
+  const rawBiz = String(sc.businessId ?? '').trim();
+  const isAllEst = rawBiz === '' || rawBiz.toLowerCase() === 'all';
+
+  const rawType = String(sc.laundryType ?? '').trim().toLowerCase();
+  const isAllTypes = rawType === '' || rawType === 'all';
+
+  const topHighlights = await scopeHighlights(sc);
+
+  const subtitle = `${periodLabel(report.from, report.to)}  ·  ${report.totals.days} day(s)  ·  ` +
+    `${report.totals.hotels} hotel(s)  ·  ${report.totals.items} item(s)  ·  ` +
+    `${report.totals.total_qty} pcs  ·  ${KG3(report.totals.total_kg)} kg in total`;
+
+  const columns: Array<{ label: string; width: number; align?: 'left' | 'right' }> = [
+    { label: 'Date', width: 75 },
+  ];
+
+  if (isAllEst) {
+    columns.push({ label: 'Hotel Name', width: isAllTypes ? 135 : 170 });
+  }
+
+  if (isAllTypes) {
+    columns.push({ label: 'Type of Business', width: isAllEst ? 90 : 110 });
+  }
+
+  const itemW = (isAllEst && isAllTypes) ? 135 : (!isAllEst && !isAllTypes) ? 260 : 170;
+  columns.push({ label: 'Item Name', width: itemW });
+  columns.push({ label: 'Qty', width: 50, align: 'right' });
+  columns.push({ label: 'KG', width: 60, align: 'right' });
+
+  const rows = report.rows.map((row) => {
+    const r: string[] = [row.date_label];
+    if (isAllEst) r.push(row.hotel_name);
+    if (isAllTypes) r.push(row.laundry_type_label);
+    r.push(row.item_name);
+    r.push(String(row.total_qty));
+    r.push(KG3(row.total_kg));
+    return r;
+  });
+
+  const totalsRow: string[] = ['Total'];
+  if (isAllEst) totalsRow.push('');
+  if (isAllTypes) totalsRow.push('');
+  totalsRow.push('');
+  totalsRow.push(String(report.totals.total_qty));
+  totalsRow.push(KG3(report.totals.total_kg));
+
+  // A list, not a grid: it is never split into parts, so no key column.
+  return { title, subtitle, highlights: topHighlights, columns, rows, totalsRow, keyColumns: 0 };
+}
+
 router.get('/reports/kg/day-wise.pdf', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const sc = scope(req);
     const report = await dayWiseHotelItemKg(window(req), sc);
-    const title = 'Day-wise Hotel-wise Item-wise KG';
+    const table = await dayWiseTable(report, sc);
+    sendPdf(res, await renderKgReportPdf(table), table.title, report.from, report.to);
+  } catch (error) { next(error); }
+});
 
-    const rawBiz = String(sc.businessId ?? '').trim();
-    const isAllEst = rawBiz === '' || rawBiz.toLowerCase() === 'all';
+/* ===================================================================
+ * THE KG REPORTS AS EXCEL
+ * ===================================================================
+ *
+ * One worksheet per report, built from the SAME table its PDF is drawn from
+ * (or, for the three reports without a PDF, from the same rows their screen
+ * shows), with the same filters read the same way. Nothing is recomputed.
+ */
 
-    const rawType = String(sc.laundryType ?? '').trim().toLowerCase();
-    const isAllTypes = rawType === '' || rawType === 'all';
+/** Streams a worksheet, named like the report's PDF. */
+function sendXlsx(res: Response, table: ReportTable, from: string, to: string): void {
+  const book = renderKgReportXlsx(table);
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${kgReportFileName(table.title, from, to, 'xlsx')}"`);
+  res.setHeader('Content-Length', String(book.length));
+  res.end(book);
+}
 
-    const topHighlights = await scopeHighlights(sc);
+/** TOTAL KG and PER CUSTOMER KG — the month table both screens show. */
+function monthlyKgTable(report: KgReport, mode: 'total' | 'customer'): ReportTable {
+  const total = mode === 'total';
+  const who = total ? 'All business customers' : report.business?.name ?? '';
+  return {
+    title: total ? 'Total KG' : 'Per Customer KG',
+    subtitle: `${who}  ·  ${periodLabel(report.from, report.to)}  ·  ${KG3(report.totals.total_kg)} kg in total`,
+    keyColumns: 1,
+    columns: [
+      { label: 'Month', width: 110 },
+      total
+        ? { label: 'Customers', width: 70, align: 'right' }
+        : { label: 'Customer', width: 160 },
+      { label: 'Orders', width: 60, align: 'right' },
+      { label: 'Items', width: 60, align: 'right' },
+      { label: 'Total KG', width: 80, align: 'right' },
+    ],
+    rows: report.months.map((m) => [
+      m.label,
+      total ? String(m.customers ?? 0) : report.business?.name ?? '',
+      String(m.orders),
+      String(m.items),
+      KG3(m.total_kg),
+    ]),
+    totalsRow: [
+      'Total',
+      total ? String(report.totals.customers) : '',
+      String(report.totals.orders),
+      String(report.totals.items),
+      KG3(report.totals.total_kg),
+    ],
+  };
+}
 
-    const subtitle = `${periodLabel(report.from, report.to)}  ·  ${report.totals.days} day(s)  ·  ` +
-      `${report.totals.hotels} hotel(s)  ·  ${report.totals.items} item(s)  ·  ` +
-      `${report.totals.total_qty} pcs  ·  ${KG3(report.totals.total_kg)} kg in total`;
+/** ITEM WISE KG — the item table its screen shows, in the order it was sorted. */
+function itemKgTable(report: ItemKgReport): ReportTable {
+  const who = report.business?.name ?? 'ALL BUSINESS';
+  return {
+    title: 'Item Wise KG',
+    subtitle: `${who}  ·  ${periodLabel(report.from, report.to)}  ·  ` +
+      `${report.totals.orders} order(s)  ·  ${report.totals.item_count} item(s)  ·  ` +
+      `${report.totals.pieces} pcs  ·  ${KG3(report.totals.total_kg)} kg in total`,
+    keyColumns: 0,
+    columns: [
+      { label: '#', width: 30, align: 'right' },
+      { label: 'Item Name', width: 220 },
+      { label: 'No. of Pieces', width: 80, align: 'right' },
+      { label: 'Total KG', width: 80, align: 'right' },
+    ],
+    rows: report.items.map((item, index) => [
+      String(index + 1),
+      item.item_name,
+      String(item.pieces),
+      KG3(item.total_kg),
+    ]),
+    totalsRow: ['', 'TOTAL', String(report.totals.pieces), KG3(report.totals.total_kg)],
+  };
+}
 
-    const columns: Array<{ label: string; width: number; align?: 'left' | 'right' }> = [
-      { label: 'Date', width: 75 },
-    ];
+/*
+ * TOTAL KG, PER CUSTOMER KG and ITEM WISE KG as PDF — the same tables their
+ * worksheets carry, drawn by the same renderer as every other KG PDF.
+ */
+router.get('/reports/kg/total.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await totalKg(window(req));
+    const table = monthlyKgTable(report, 'total');
+    sendPdf(res, await renderKgReportPdf(table), table.title, report.from, report.to);
+  } catch (error) { next(error); }
+});
 
-    if (isAllEst) {
-      columns.push({ label: 'Hotel Name', width: isAllTypes ? 135 : 170 });
-    }
+/** PER CUSTOMER KG — the customer comes as `business_id`, as on its worksheet. */
+router.get('/reports/kg/business.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await perCustomerKg(asString(req.query.business_id), window(req));
+    const table = monthlyKgTable(report, 'customer');
+    sendPdf(res, await renderKgReportPdf(table), table.title, report.from, report.to);
+  } catch (error) { next(error); }
+});
 
-    if (isAllTypes) {
-      columns.push({ label: 'Type of Business', width: isAllEst ? 90 : 110 });
-    }
-
-    const itemW = (isAllEst && isAllTypes) ? 135 : (!isAllEst && !isAllTypes) ? 260 : 170;
-    columns.push({ label: 'Item Name', width: itemW });
-    columns.push({ label: 'Qty', width: 50, align: 'right' });
-    columns.push({ label: 'KG', width: 60, align: 'right' });
-
-    const rows = report.rows.map((row) => {
-      const r: string[] = [row.date_label];
-      if (isAllEst) r.push(row.hotel_name);
-      if (isAllTypes) r.push(row.laundry_type_label);
-      r.push(row.item_name);
-      r.push(String(row.total_qty));
-      r.push(KG3(row.total_kg));
-      return r;
+router.get('/reports/kg/items.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await itemWiseKg(asString(req.query.business_id), window(req), {
+      sort: asString(req.query.sort),
     });
+    const table = itemKgTable(report);
+    sendPdf(res, await renderKgReportPdf(table), table.title, report.from, report.to);
+  } catch (error) { next(error); }
+});
 
-    const totalsRow: string[] = ['Total'];
-    if (isAllEst) totalsRow.push('');
-    if (isAllTypes) totalsRow.push('');
-    totalsRow.push('');
-    totalsRow.push(String(report.totals.total_qty));
-    totalsRow.push(KG3(report.totals.total_kg));
+router.get('/reports/kg/total.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await totalKg(window(req));
+    sendXlsx(res, monthlyKgTable(report, 'total'), report.from, report.to);
+  } catch (error) { next(error); }
+});
 
-    const pdf = await renderKgReportPdf({
-      title,
-      subtitle,
-      highlights: topHighlights,
-      columns,
-      rows,
-      totalsRow,
+/** PER CUSTOMER KG — the customer comes as `business_id`, as on the other KG sheets. */
+router.get('/reports/kg/business.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await perCustomerKg(asString(req.query.business_id), window(req));
+    sendXlsx(res, monthlyKgTable(report, 'customer'), report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+router.get('/reports/kg/items.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await itemWiseKg(asString(req.query.business_id), window(req), {
+      sort: asString(req.query.sort),
     });
-    sendPdf(res, pdf, title, report.from, report.to);
+    sendXlsx(res, itemKgTable(report), report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+router.get('/reports/kg/hotel-monthly.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await hotelMonthlyKg(window(req), scope(req));
+    const highlights = await scopeHighlights(scope(req));
+    sendXlsx(res, pivotTable(report, 'Hotel-wise Monthly KG', 'Hotel Name', highlights), report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+router.get('/reports/kg/item-monthly.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await itemMonthlyKg(window(req), scope(req));
+    const highlights = await scopeHighlights(scope(req));
+    sendXlsx(res, pivotTable(report, 'Item-wise Monthly KG', 'Item Name', highlights), report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+router.get('/reports/kg/hotel-item.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await hotelItemKg(window(req), scope(req));
+    const highlights = await scopeHighlights(scope(req));
+    sendXlsx(res, pivotTable(report, 'Hotel-wise Item KG', 'Hotel Name', highlights), report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+/** A worksheet has no page width, so — unlike the PDF — any window is allowed. */
+router.get('/reports/kg/hotel-daily.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await hotelDailyKg(window(req), scope(req));
+    const highlights = await scopeHighlights(scope(req));
+    sendXlsx(res, hotelDailyTable(report, highlights), report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+router.get('/reports/kg/day-wise.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const sc = scope(req);
+    const report = await dayWiseHotelItemKg(window(req), sc);
+    sendXlsx(res, await dayWiseTable(report, sc), report.from, report.to);
   } catch (error) { next(error); }
 });
 

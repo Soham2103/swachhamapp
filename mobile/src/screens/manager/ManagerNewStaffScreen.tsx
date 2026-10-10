@@ -34,6 +34,12 @@ const COPY: Record<Kind, { title: string; noun: string }> = {
 export default function ManagerNewStaffScreen({ navigation, route }: any) {
   const kind: Kind = route?.params?.kind === 'SORTER' ? 'SORTER' : 'RIDER';
   const copy = COPY[kind];
+  /*
+   * Opened by a Super Admin from Rider / Sorter Requests. Same fields, same
+   * request, same validation; only the wording after submitting differs,
+   * because the Super Admin is the one who approves it.
+   */
+  const asSuperAdmin = route?.params?.asSuperAdmin === true;
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -51,7 +57,9 @@ export default function ManagerNewStaffScreen({ navigation, route }: any) {
 
       Alert.alert(
         'Request submitted',
-        `The ${copy.noun} request has been sent to a Super Admin for approval. The account is created once it is approved.`,
+        asSuperAdmin
+          ? `The ${copy.noun} request is now in ${kind === 'RIDER' ? 'Rider' : 'Sorter'} Requests. Approve it there and set the password to create the account.`
+          : `The ${copy.noun} request has been sent to a Super Admin for approval. The account is created once it is approved.`,
         [{ text: 'OK', onPress: () => navigation.goBack() }]
       );
     } catch (e: any) {

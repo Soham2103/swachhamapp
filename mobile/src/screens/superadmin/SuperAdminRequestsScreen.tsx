@@ -9,13 +9,14 @@ import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
 import { sa, STATUS_TONE } from './styles';
 import superAdminApi, { CreationRequest, RequestType } from '../../services/superAdminApi';
 import PasswordFields, { passwordProblem } from './PasswordFields';
+import StaffEditSheet from './StaffEditSheet';
 
 /**
  * Business / Rider / Sorter Requests — the Super Admin's approval queue.
  *
- * ONE SCREEN, THREE TABS. The three request kinds are reviewed the same way,
- * so they share a queue rather than being three near-identical screens; the
- * tab is a filter, and the route can open on any of them.
+ * ONE SCREEN, THREE SECTIONS. The three request kinds are reviewed the same
+ * way, so they share this screen rather than being three near-identical ones;
+ * the route decides which kind it shows, and only that kind is listed.
  *
  * APPROVING IS WHERE THE PASSWORD IS SET. The Super Admin types the initial
  * password in the approval sheet; the server validates and hashes it, creates
@@ -28,14 +29,25 @@ import PasswordFields, { passwordProblem } from './PasswordFields';
  * password, because the old one was never stored.
  */
 
-const TABS: Array<{ value: RequestType; label: string }> = [
-  { value: 'BUSINESS', label: 'Business' },
-  { value: 'RIDER', label: 'Rider' },
-  { value: 'SORTER', label: 'Sorter' },
-];
+/*
+ * ONE SECTION PER OPENING. Business Requests, Rider Requests and Sorter
+ * Requests each show only their own kind: the section is fixed by how the
+ * screen was opened and there are no filters for the other two kinds.
+ */
+const SECTION_TITLE: Record<RequestType, string> = {
+  BUSINESS: 'Business Requests',
+  RIDER: 'Rider Requests',
+  SORTER: 'Sorter Requests',
+};
 
 export default function SuperAdminRequestsScreen({ navigation, route }: any) {
-  const [tab, setTab] = useState<RequestType>(route?.params?.type ?? 'BUSINESS');
+  const tab: RequestType =
+    route?.params?.type === 'RIDER' || route?.params?.type === 'SORTER'
+      ? route.params.type
+      : 'BUSINESS';
+  const isStaff = tab === 'RIDER' || tab === 'SORTER';
+  /** Edit an existing rider / sorter (select, change, Save). */
+  const [editingStaff, setEditingStaff] = useState(false);
   const [showDecided, setShowDecided] = useState(false);
   const [rows, setRows] = useState<CreationRequest[]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -107,22 +119,47 @@ export default function SuperAdminRequestsScreen({ navigation, route }: any) {
         <TouchableOpacity style={sa.iconBtn} onPress={() => navigation.goBack()}>
           <Ionicons name="arrow-back" size={22} color={COLORS.TextPrimary} />
         </TouchableOpacity>
-        <Text style={sa.headerTitle}>Requests</Text>
+        <Text style={[sa.headerTitle, sa.flex]} numberOfLines={1}>
+          {SECTION_TITLE[tab]} ({pendingCount(tab)})
+        </Text>
       </View>
 
-      <View style={sa.tabs}>
-        {TABS.map((t) => (
+      {/*
+        NEW AND EDIT, for riders and sorters only.
+
+        New opens the same Rider / Sorter form a Manager uses and raises the
+        same request; it then waits here for approval, which is where the
+        password is set and the account is created — the existing flow.
+        Edit selects an existing account and saves changes to it.
+      */}
+      {isStaff ? (
+        <View style={[sa.rowBtns, { paddingHorizontal: SPACING.md, marginTop: 0, marginBottom: SPACING.sm }]}>
           <TouchableOpacity
-            key={t.value}
-            style={[sa.tab, tab === t.value && sa.tabActive]}
-            onPress={() => setTab(t.value)}
+            style={[sa.approve, { flexDirection: 'row', gap: 6 }]}
+            onPress={() => navigation.navigate('SuperAdminNewStaff', { kind: tab, asSuperAdmin: true })}
+            accessibilityRole="button"
+            accessibilityLabel={tab === 'RIDER' ? 'New rider' : 'New sorter'}
           >
-            <Text style={[sa.tabText, tab === t.value && sa.tabTextActive]}>
-              {t.label} ({pendingCount(t.value)})
-            </Text>
+            <Ionicons name="add-circle-outline" size={18} color={COLORS.Surface} />
+            <Text style={sa.approveText}>New</Text>
           </TouchableOpacity>
-        ))}
-      </View>
+          <TouchableOpacity
+            style={[
+              sa.buttonGhost, sa.flex,
+              {
+                flexDirection: 'row', gap: 6, marginTop: 0, minHeight: 44,
+                paddingVertical: SPACING.sm, justifyContent: 'center',
+              },
+            ]}
+            onPress={() => setEditingStaff(true)}
+            accessibilityRole="button"
+            accessibilityLabel={tab === 'RIDER' ? 'Edit a rider' : 'Edit a sorter'}
+          >
+            <Ionicons name="create-outline" size={18} color={COLORS.Primary} />
+            <Text style={sa.buttonGhostText}>Edit</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <TouchableOpacity
         style={{ paddingHorizontal: SPACING.md, paddingBottom: SPACING.sm }}
@@ -309,6 +346,14 @@ export default function SuperAdminRequestsScreen({ navigation, route }: any) {
         onClose={() => setCredentialFor(null)}
         onDone={() => { setCredentialFor(null); load(); }}
       />
+
+      {isStaff ? (
+        <StaffEditSheet
+          kind={tab === 'RIDER' ? 'RIDER' : 'SORTER'}
+          visible={editingStaff}
+          onClose={() => setEditingStaff(false)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

@@ -182,7 +182,7 @@ export default function SorterLinenPendingScreen({ navigation }: any) {
           <Ionicons name="business-outline" size={18} color={COLORS.Primary} />
           <Text
             style={[styles.selectText, !chosenBusiness && { color: COLORS.TextSecondary }]}
-            numberOfLines={1}
+            numberOfLines={2}
           >
             {loadingList ? 'Loading…' : chosenBusiness ? chosenBusiness.name : 'Choose an establishment'}
           </Text>
@@ -203,7 +203,7 @@ export default function SorterLinenPendingScreen({ navigation }: any) {
           <Ionicons name="receipt-outline" size={18} color={COLORS.Primary} />
           <Text
             style={[styles.selectText, !chosenOrder && { color: COLORS.TextSecondary }]}
-            numberOfLines={1}
+            numberOfLines={2}
           >
             {!businessId
               ? 'Choose an establishment first'
@@ -212,14 +212,14 @@ export default function SorterLinenPendingScreen({ navigation }: any) {
                 : chosenOrder
                   ? chosenOrder.order_number
                   : orders.length === 0
-                    ? 'No partially completed orders'
+                    ? 'No partially pending orders'
                     : 'Choose an order number'}
           </Text>
           <Ionicons name="chevron-down" size={16} color={COLORS.TextSecondary} />
         </TouchableOpacity>
         {businessId && !loadingOrders && orders.length === 0 && !error ? (
           <Text style={[sa.cardMeta, { marginTop: SPACING.xs }]}>
-            {chosenBusiness?.name || 'This establishment'} has no Partially Completed orders.
+            {chosenBusiness?.name || 'This establishment'} has no orders that were partially pending.
           </Text>
         ) : null}
 
@@ -296,27 +296,39 @@ export default function SorterLinenPendingScreen({ navigation }: any) {
           </>
         ) : businessId && orderId ? null : (
           <Text style={[sa.cardMeta, { marginTop: SPACING.lg }]}>
-            Choose an establishment and one of its Partially Completed orders.
+            Choose an establishment and one of its partially pending orders.
           </Text>
         )}
       </ScrollView>
 
-      {/* ---- PICKER: establishment or order ---- */}
-      {choosing ? (
-        <View style={sa.modalBackdrop}>
-          <View style={sa.modalSheet}>
-            <Text style={sa.cardTitle}>
+      {/* ---- PICKER: establishment or order ----
+          A real modal over the whole screen (not a view in the page's
+          flow), padded on both sides and capped in height, so the cards fit
+          any phone without clipping or sideways overflow. */}
+      <Modal
+        visible={choosing !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={closePicker}
+      >
+        <View style={styles.pickerBackdrop}>
+          <View style={styles.pickerSheet}>
+            <Text style={styles.pickerTitle}>
               {choosing === 'business' ? 'Choose an establishment' : 'Choose an order number'}
             </Text>
             <TextInput
-              style={[sa.input, { marginTop: SPACING.sm }]}
+              style={[sa.input, styles.pickerSearch]}
               value={search}
               onChangeText={setSearch}
               placeholder="Search"
               placeholderTextColor={COLORS.TextSecondary}
               autoCorrect={false}
             />
-            <ScrollView style={{ maxHeight: 320, marginTop: SPACING.sm }}>
+            <ScrollView
+              style={styles.pickerList}
+              contentContainerStyle={styles.pickerListContent}
+              keyboardShouldPersistTaps="handled"
+            >
               {choosing === 'business'
                 ? filteredBusinesses.length === 0
                   ? <Text style={sa.cardMeta}>No establishment matches that.</Text>
@@ -326,7 +338,7 @@ export default function SorterLinenPendingScreen({ navigation }: any) {
                       style={[sa.choice, b.id === businessId && sa.choiceActive]}
                       onPress={() => { setBusinessId(b.id); closePicker(); }}
                     >
-                      <Text style={sa.choiceText} numberOfLines={1}>{b.name}</Text>
+                      <Text style={sa.choiceText} numberOfLines={2}>{b.name}</Text>
                     </TouchableOpacity>
                   ))
                 : filteredOrders.length === 0
@@ -337,18 +349,24 @@ export default function SorterLinenPendingScreen({ navigation }: any) {
                       style={[sa.choice, o.id === orderId && sa.choiceActive]}
                       onPress={() => { setOrderId(o.id); closePicker(); }}
                     >
-                      <Text style={sa.choiceText} numberOfLines={1}>
-                        {o.order_number} · {o.order_date}
-                      </Text>
+                      <View style={styles.orderChoice}>
+                        <Text style={styles.orderChoiceNumber} numberOfLines={1}>
+                          {o.order_number}
+                        </Text>
+                        <Text style={styles.orderChoiceMeta} numberOfLines={1}>
+                          {o.order_date}
+                          {o.pending_now === false ? ' · Fully dispatched' : ' · Partially pending'}
+                        </Text>
+                      </View>
                     </TouchableOpacity>
                   ))}
             </ScrollView>
-            <TouchableOpacity style={[sa.buttonGhost, { marginTop: SPACING.sm }]} onPress={closePicker}>
+            <TouchableOpacity style={[sa.buttonGhost, styles.pickerCancel]} onPress={closePicker}>
               <Text style={sa.buttonGhostText}>Cancel</Text>
             </TouchableOpacity>
           </View>
         </View>
-      ) : null}
+      </Modal>
 
       {/* ---- MORE OPTIONS ---- */}
       <Modal
@@ -411,7 +429,28 @@ const styles = StyleSheet.create({
     borderRadius: BORDER_RADIUS.sm,
     backgroundColor: COLORS.Surface,
   },
-  selectText: { flex: 1, color: COLORS.TextPrimary },
+  selectText: { flex: 1, minWidth: 0, color: COLORS.TextPrimary },
+  /* The picker sheet: full width, padded, never taller than most of the
+     screen; the list scrolls inside it. */
+  pickerBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  pickerSheet: {
+    width: '100%',
+    maxHeight: '80%',
+    backgroundColor: COLORS.Background,
+    borderTopLeftRadius: BORDER_RADIUS.lg,
+    borderTopRightRadius: BORDER_RADIUS.lg,
+    paddingHorizontal: SPACING.md,
+    paddingTop: SPACING.md,
+    paddingBottom: SPACING.lg,
+  },
+  pickerTitle: { fontSize: 17, fontWeight: '700', color: COLORS.TextPrimary },
+  pickerSearch: { marginTop: SPACING.sm },
+  pickerList: { marginTop: SPACING.sm, flexGrow: 0, flexShrink: 1 },
+  pickerListContent: { paddingBottom: SPACING.xs },
+  pickerCancel: { marginTop: SPACING.sm },
+  orderChoice: { flex: 1, minWidth: 0 },
+  orderChoiceNumber: { fontSize: 14, fontWeight: '700', color: COLORS.TextPrimary },
+  orderChoiceMeta: { fontSize: 12, color: COLORS.TextSecondary, marginTop: 2 },
   itemBlock: {
     borderWidth: 1,
     borderColor: COLORS.Border,

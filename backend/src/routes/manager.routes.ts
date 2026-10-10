@@ -71,7 +71,19 @@ const managerOnly = authorize('MANAGER');
  * requests, the manager summary and the rest were not asked for and are
  * not opened.
  */
-const SHARED_PREFIXES = ['/order-requests', '/requests/business', '/gst/verify'];
+/*
+ * RIDER AND SORTER REQUESTS too, so the Super Admin's New button in Rider
+ * Requests / Sorter Requests raises the same request with the same form and
+ * validation; the account is still created only when that request is
+ * approved, through the existing approval.
+ */
+const SHARED_PREFIXES = [
+  '/order-requests',
+  '/requests/business',
+  '/requests/rider',
+  '/requests/sorter',
+  '/gst/verify',
+];
 
 router.use((req, res, next) => {
   /*

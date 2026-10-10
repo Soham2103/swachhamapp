@@ -883,6 +883,9 @@ function SuperAdminStack() {
       <Stack.Screen name="SuperAdminExpenseCategories" component={SuperAdminExpenseCategoriesScreen} />
       {/* Creation requests: one screen, the kind chosen by route param. */}
       <Stack.Screen name="SuperAdminRequests" component={SuperAdminRequestsScreen} />
+      {/* New Rider / New Sorter from Rider / Sorter Requests: the Manager's
+          own form, raising the same request the Super Admin then approves. */}
+      <Stack.Screen name="SuperAdminNewStaff" component={ManagerNewStaffScreen} />
       <Stack.Screen name="SuperAdminManagers" component={SuperAdminManagersScreen} />
 
       {/* THE TICKET SCREENS. The Super Admin answers every role's tickets.

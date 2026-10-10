@@ -9,6 +9,11 @@ import { sa } from './styles';
 import superAdminApi, { KgReport, ReportableBusiness } from '../../services/superAdminApi';
 import KgBarChart, { formatKg } from '../../components/charts/KgBarChart';
 import { Loading, ErrorBox } from './financeShared';
+import ReportExcelButton from './ReportExcelButton';
+import ReportPdfActions from './ReportPdfActions';
+
+/** Table headings: bold and dark, so they read as headings. */
+const TH_BOLD = { fontWeight: '800' as const, color: COLORS.TextPrimary };
 
 /**
  * KG REPORT — both variants, one screen.
@@ -294,15 +299,16 @@ export default function SuperAdminKgReportScreen({ navigation, route }: any) {
             <ScrollView horizontal showsHorizontalScrollIndicator style={sa.tableWrap}>
               <View>
                 <View style={sa.tableHeadRow}>
-                  <Text style={[sa.th, { width: 110 }]}>Month</Text>
+                  <Text style={[sa.th, TH_BOLD, { width: 110 }]}>Month</Text>
                   {mode === 'customer' ? (
-                    <Text style={[sa.th, { width: 140 }]}>Customer</Text>
+                    <Text style={[sa.th, TH_BOLD, { width: 140 }]}>Customer</Text>
                   ) : (
-                    <Text style={[sa.th, { width: 90 }]}>Customers</Text>
+                    <Text style={[sa.th, TH_BOLD, { width: 90 }]}>Customers</Text>
                   )}
-                  <Text style={[sa.th, { width: 70 }]}>Orders</Text>
-                  <Text style={[sa.th, { width: 70 }]}>Items</Text>
-                  <Text style={[sa.th, { width: 100 }]}>Total KG</Text>
+                  <Text style={[sa.th, TH_BOLD, { width: 70 }]}>Orders</Text>
+                  <Text style={[sa.th, TH_BOLD, { width: 70 }]}>Items</Text>
+                  {/* Right-aligned, like the weights beneath it. */}
+                  <Text style={[sa.th, TH_BOLD, { width: 100, textAlign: 'right' }]}>Total KG</Text>
                 </View>
 
                 {report.months.map((row) => (
@@ -350,6 +356,32 @@ export default function SuperAdminKgReportScreen({ navigation, route }: any) {
                 </View>
               </View>
             </ScrollView>
+
+            {/* The same report — same customer, year and month — as a PDF,
+                with the same Open / Print / Share / Save options as the
+                other KG reports. */}
+            <View style={{ marginTop: SPACING.md }}>
+              <ReportPdfActions
+                url={mode === 'total'
+                  ? superAdminApi.kgReportPdfUrl('total', { year, month: month || undefined })
+                  : superAdminApi.kgReportPdfUrl('business', {
+                    business_id: businessId, year, month: month || undefined,
+                  })}
+                fileName={`${title.replace(/\s+/g, '_')}_${year}${month ? `-${month.padStart(2, '0')}` : ''}.pdf`}
+                title={title}
+              />
+            </View>
+
+            {/* The same report — same customer, year and month — as a worksheet. */}
+            <ReportExcelButton
+              url={mode === 'total'
+                ? superAdminApi.kgReportXlsxUrl('total', { year, month: month || undefined })
+                : superAdminApi.kgReportXlsxUrl('business', {
+                  business_id: businessId, year, month: month || undefined,
+                })}
+              fileName={`${title.replace(/\s+/g, '_')}_${year}${month ? `-${month.padStart(2, '0')}` : ''}.xlsx`}
+              title={title}
+            />
           </>
         )}
       </ScrollView>

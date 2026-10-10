@@ -9,6 +9,7 @@ import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
 import { sa } from './styles';
 import superAdminApi, { DayWiseKgReport } from '../../services/superAdminApi';
 import ReportPdfActions from './ReportPdfActions';
+import ReportExcelButton from './ReportExcelButton';
 import KgReportFilters, { ALL } from './KgReportFilters';
 
 /**
@@ -298,6 +299,17 @@ export default function SuperAdminDayWiseKgReportScreen({ navigation }: any) {
                   laundry_type: laundryType === ALL ? undefined : laundryType,
                 })}
                 fileName={`Day-wise_Item_KG_${year}-${String(month).padStart(2, '0')}.pdf`}
+                title={`Day-wise Hotel-wise Item-wise KG — ${selected}`}
+              />
+              {/* The same month and filters, as a worksheet. */}
+              <ReportExcelButton
+                url={superAdminApi.kgReportXlsxUrl('day-wise', {
+                  year,
+                  month,
+                  business_id: businessId === ALL ? undefined : businessId,
+                  laundry_type: laundryType === ALL ? undefined : laundryType,
+                })}
+                fileName={`Day-wise_Item_KG_${year}-${String(month).padStart(2, '0')}.xlsx`}
                 title={`Day-wise Hotel-wise Item-wise KG — ${selected}`}
               />
             </>

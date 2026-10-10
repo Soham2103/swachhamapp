@@ -11,6 +11,11 @@ import superAdminApi, {
 } from '../../services/superAdminApi';
 import { formatKg } from '../../components/charts/KgBarChart';
 import { StatTile, Loading, ErrorBox } from './financeShared';
+import ReportExcelButton from './ReportExcelButton';
+import ReportPdfActions from './ReportPdfActions';
+
+/** Table headings: bold and dark, so they read as headings. */
+const TH_BOLD = { fontWeight: '800' as const, color: COLORS.TextPrimary };
 
 /**
  * ITEM WISE KG — pieces and weight for each item.
@@ -292,10 +297,11 @@ export default function SuperAdminItemKgReportScreen({ navigation }: any) {
             <ScrollView horizontal showsHorizontalScrollIndicator style={sa.tableWrap}>
               <View>
                 <View style={sa.tableHeadRow}>
-                  <Text style={[sa.th, { width: 44 }]}>#</Text>
-                  <Text style={[sa.th, { width: 180 }]}>Item Name</Text>
-                  <Text style={[sa.th, { width: 100 }]}>No. of Pieces</Text>
-                  <Text style={[sa.th, { width: 110 }]}>Total KG</Text>
+                  <Text style={[sa.th, TH_BOLD, { width: 44 }]}>#</Text>
+                  <Text style={[sa.th, TH_BOLD, { width: 180 }]}>Item Name</Text>
+                  <Text style={[sa.th, TH_BOLD, { width: 100 }]}>No. of Pieces</Text>
+                  {/* Right-aligned, like the weights beneath it. */}
+                  <Text style={[sa.th, TH_BOLD, { width: 110, textAlign: 'right' }]}>Total KG</Text>
                 </View>
 
                 {report.items.map((item, index) => (
@@ -332,6 +338,33 @@ export default function SuperAdminItemKgReportScreen({ navigation }: any) {
               {'   ·   '}
               TOTAL KG: {formatKg(report.totals.total_kg)}
             </Text>
+
+            {/* The same business, period and sort, as a PDF, with the same
+                Open / Print / Share / Save options as the other KG reports. */}
+            <View style={{ marginTop: SPACING.md }}>
+              <ReportPdfActions
+                url={superAdminApi.kgReportPdfUrl('items', {
+                  business_id: businessId === ALL ? undefined : businessId,
+                  year,
+                  month: month || undefined,
+                  sort,
+                })}
+                fileName={`Item_Wise_KG_${year}${month ? `-${month.padStart(2, '0')}` : ''}.pdf`}
+                title="Item Wise KG"
+              />
+            </View>
+
+            {/* The same business, period and sort, as a worksheet. */}
+            <ReportExcelButton
+              url={superAdminApi.kgReportXlsxUrl('items', {
+                business_id: businessId === ALL ? undefined : businessId,
+                year,
+                month: month || undefined,
+                sort,
+              })}
+              fileName={`Item_Wise_KG_${year}${month ? `-${month.padStart(2, '0')}` : ''}.xlsx`}
+              title="Item Wise KG"
+            />
           </>
         )}
       </ScrollView>

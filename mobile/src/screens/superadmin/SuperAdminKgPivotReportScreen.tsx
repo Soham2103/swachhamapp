@@ -9,6 +9,7 @@ import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
 import { sa } from './styles';
 import superAdminApi, { KgPivotReport, ReportableBusiness } from '../../services/superAdminApi';
 import ReportPdfActions from './ReportPdfActions';
+import ReportExcelButton from './ReportExcelButton';
 import KgReportFilters, { ALL } from './KgReportFilters';
 
 /**
@@ -326,6 +327,17 @@ export default function SuperAdminKgPivotReportScreen({ navigation, route }: any
                   laundry_type: laundryType === ALL ? undefined : laundryType,
                 })}
                 fileName={`${config.title.replace(/[^A-Za-z0-9]+/g, '_')}_${year}${month ? `-${String(month).padStart(2, '0')}` : ''}.pdf`}
+                title={`${config.title} — ${selectedPeriodLabel}`}
+              />
+              {/* The same report, the same filters, as a worksheet. */}
+              <ReportExcelButton
+                url={superAdminApi.kgReportXlsxUrl(variant, {
+                  year,
+                  month,
+                  business_id: businessId === ALL ? undefined : businessId,
+                  laundry_type: laundryType === ALL ? undefined : laundryType,
+                })}
+                fileName={`${config.title.replace(/[^A-Za-z0-9]+/g, '_')}_${year}${month ? `-${String(month).padStart(2, '0')}` : ''}.xlsx`}
                 title={`${config.title} — ${selectedPeriodLabel}`}
               />
             </>

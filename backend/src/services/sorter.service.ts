@@ -418,6 +418,12 @@ export interface SorterOrderDetail extends SorterOrderSummary {
    * when nothing has been dispatched yet. Printed on the Dispatched Gate Pass.
    */
   last_dispatched_at: string | null;
+  /**
+   * What the LATEST dispatch batch carried, per order item id — that batch
+   * only, never the running total. Null when nothing has been dispatched or
+   * the batch was not recorded. Printed on the Dispatched Gate Pass.
+   */
+  last_batch: { round: number; quantities: Record<string, number> } | null;
 }
 
 /**
@@ -728,6 +734,55 @@ async function pendingItemsSentBefore(orderId: string, schemaReady: boolean): Pr
 }
 
 /** The latest dispatch time of an order, or null. Never throws. */
+/**
+ * The latest dispatch batch of an order, per item. Read from the per-batch
+ * record each Sorter dispatch writes. An order dispatched once, before batches
+ * were recorded, has that one dispatch as its only batch, so its dispatched
+ * quantities are that batch. Never throws.
+ */
+async function lastDispatchBatch(
+  orderId: string,
+  schemaReady: boolean
+): Promise<{ round: number; quantities: Record<string, number> } | null> {
+  if (!schemaReady) return null;
+  try {
+    const latest = await query<any>(
+      `SELECT MAX(dispatch_round) AS r FROM dispatch_batch_items WHERE order_id = ? AND quantity > 0`,
+      [orderId]
+    );
+    const round = Number(latest.rows[0]?.r || 0);
+    if (round > 0) {
+      const rows = await query<any>(
+        `SELECT order_item_id, quantity FROM dispatch_batch_items
+          WHERE order_id = ? AND dispatch_round = ?`,
+        [orderId, round]
+      );
+      const quantities: Record<string, number> = {};
+      for (const r of rows.rows) quantities[String(r.order_item_id)] = Number(r.quantity || 0);
+      return { round, quantities };
+    }
+    // Nothing recorded: only usable when there has been exactly one dispatch.
+    const jobs = await query<any>(
+      `SELECT COUNT(*) AS n FROM rider_jobs WHERE order_id = ? AND job_type = 'DELIVERY'`,
+      [orderId]
+    );
+    if (Number(jobs.rows[0]?.n || 0) !== 1) return null;
+    const items = await query<any>(
+      `SELECT id, COALESCE(dispatched_quantity, 0) AS q FROM order_items WHERE order_id = ?`,
+      [orderId]
+    );
+    const quantities: Record<string, number> = {};
+    for (const r of items.rows) quantities[String(r.id)] = Number(r.q || 0);
+    return { round: 1, quantities };
+  } catch (error) {
+    logger.warn(
+      `[SorterService] could not read the latest dispatch batch of order ${orderId}: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+    return null;
+  }
+}
+
 async function lastDispatchedAt(orderId: string, schemaReady: boolean): Promise<string | null> {
   try {
     // Two separate MAX values, each read back exactly the way every other
@@ -897,6 +952,7 @@ async function getOrderById(orderId: string): Promise<SorterOrderDetail> {
       (String(row.status) === 'PARTIALLY_COMPLETED' && (await sorterDispatchedBefore(orderId))),
     pending_items_sent: await pendingItemsSentBefore(orderId, partialSchemaReady),
     last_dispatched_at: await lastDispatchedAt(orderId, partialSchemaReady),
+    last_batch: await lastDispatchBatch(orderId, partialSchemaReady),
   };
 }
 
