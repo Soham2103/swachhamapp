@@ -360,9 +360,12 @@ export const useRiderStore = create<RiderState>((set, get) => ({
       set({ offers: get().offers.filter((o) => o.job_id !== jobId) });
       return {
         ok: false,
-        message: lost
+        // 410 is a request whose time slot has passed; the server says so.
+        message: error?.response?.status === 409
           ? 'Another rider took this one.'
-          : extractErrorMessage(error, 'Could not accept this job.'),
+          : lost
+            ? extractErrorMessage(error, 'This request is no longer available.')
+            : extractErrorMessage(error, 'Could not accept this job.'),
       };
     }
   },

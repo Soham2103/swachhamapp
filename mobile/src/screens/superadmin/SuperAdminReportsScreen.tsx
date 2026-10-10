@@ -69,6 +69,15 @@ export default function SuperAdminReportsScreen({ navigation }: any) {
           onPress={() => navigation.navigate('SuperAdminDailyReport')}
         />
 
+        {/* DAILY BILLING: the month's invoice amounts, dates down and hotels
+            across, as the hand-kept billing sheet is laid out. */}
+        <ReportCard
+          icon="grid-outline"
+          title="DAILY BILLING"
+          subtitle="A month of invoice amounts — dates down, hotels across, PDF or Excel"
+          onPress={() => navigation.navigate('SuperAdminDailyBilling')}
+        />
+
         {/* REGISTERED USER: who is on the system rather than what they were
             billed. A register, so it carries no period — which is why it
             sits beside the others rather than inside any of them. */}

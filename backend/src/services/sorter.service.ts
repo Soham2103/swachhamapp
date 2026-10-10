@@ -6,7 +6,7 @@ import { listDefectsForOrder, DefectRecord } from './defect.service';
 import { createJobForOrder, dispatchJob } from './dispatch.service';
 import { notifyOrderStage } from './orderStageNotice.service';
 import { notifyOrderPartyOnce } from './orderNotification.service';
-import { dispatchedByItem } from './partialDispatch';
+import { dispatchedByItem, ensurePartialDispatchSchema } from './partialDispatch';
 import {
   listAdjustmentsForOrder,
   listNotificationsForOrder,
@@ -406,6 +406,18 @@ export interface SorterOrderDetail extends SorterOrderSummary {
    * forward step is Send Remaining Items.
    */
   has_remaining_items: boolean;
+  /**
+   * True once pending items of this order have been sent in a later batch
+   * (Send Pending Items -> Send Remaining Items). Enables the Sorter's
+   * Dispatched Gate Pass for the order.
+   */
+  pending_items_sent: boolean;
+  /**
+   * When the latest dispatch of this order left the Sorter (the newest
+   * dispatch batch, or the newest delivery job each dispatch creates). Null
+   * when nothing has been dispatched yet. Printed on the Dispatched Gate Pass.
+   */
+  last_dispatched_at: string | null;
 }
 
 /**
@@ -498,7 +510,18 @@ async function currentBusinessDate(): Promise<string> {
  */
 async function listOrders(
   stage?: string,
-  options: { date?: string; from?: string; to?: string; today?: boolean; limit?: number } = {}
+  options: {
+    date?: string;
+    from?: string;
+    to?: string;
+    today?: boolean;
+    limit?: number;
+    /**
+     * Every order whatever its status — Previous Requests over a date range.
+     * Without it (every other caller) only the Sorter's own stages are listed.
+     */
+    allStatuses?: boolean;
+  } = {}
 ): Promise<{
   orders: SorterQueueOrder[];
   counts: { confirmed: number; accepted: number; ready: number; active: number };
@@ -523,7 +546,11 @@ async function listOrders(
   // handset's clock and locale never decide which day the shop floor sees.
   const targetDate = options.today ? await currentBusinessDate() : options.date;
 
-  const params: any[] = [...statuses];
+  // Previous Requests over a range lists every order in it, whatever its
+  // status; everything else lists only the Sorter's own stages, as before.
+  const everyStatus = options.allStatuses === true && !stage;
+  const statusClause = everyStatus ? '1 = 1' : `o.status IN (${placeholders})`;
+  const params: any[] = everyStatus ? [] : [...statuses];
   let dateClause = '';
 
   /*
@@ -568,13 +595,22 @@ async function listOrders(
     // @@session.time_zone is correct whether the database is set to UTC or IST.
     dateClause = ` AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) = ?`;
     params.push(config.BUSINESS_TZ_OFFSET, targetDate);
+    /*
+     * TODAY'S ORDERS KEEP EVERY PART-FINISHED ORDER, whatever day it was
+     * placed, for as long as it is Partially Completed — pending pieces are
+     * today's work until they are sent.
+     */
+    if (options.today) {
+      dateClause = ` AND (DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) = ?`
+        + ` OR o.status = 'PARTIALLY_COMPLETED')`;
+    }
   }
 
   const limit = Math.min(Math.max(options.limit ?? 200, 1), 500);
 
   const result = await query<any>(
     `${ORDER_SELECT}
-      WHERE o.status IN (${placeholders})${dateClause}
+      WHERE ${statusClause}${dateClause}
       ORDER BY o.created_at DESC
       LIMIT ${limit}`,
     params
@@ -658,7 +694,72 @@ async function sorterDispatchedBefore(orderId: string, connection?: any): Promis
   return Number(result.rows[0]?.n || 0) > 0;
 }
 
+/**
+ * Whether pending items of this order were ever sent in a later batch.
+ *
+ * Read from the dispatch records: a DELIVERY job or a recorded batch beyond
+ * the first round, or the history line a remaining-items send writes. Never
+ * throws — a read failure only leaves the gate pass disabled.
+ */
+async function pendingItemsSentBefore(orderId: string, schemaReady: boolean): Promise<boolean> {
+  try {
+    const result = await query<any>(
+      `SELECT (
+          (SELECT COUNT(*) FROM order_status_history h
+            WHERE h.order_id = ? AND h.order_item_id IS NULL
+              AND h.notes LIKE 'Remaining items sent by sorter%')
+          ${schemaReady
+            ? `+ (SELECT COUNT(*) FROM rider_jobs j
+                   WHERE j.order_id = ? AND j.job_type = 'DELIVERY' AND j.dispatch_round > 1)
+               + (SELECT COUNT(*) FROM dispatch_batch_items b
+                   WHERE b.order_id = ? AND b.dispatch_round > 1)`
+            : ''}
+        ) AS n`,
+      schemaReady ? [orderId, orderId, orderId] : [orderId]
+    );
+    return Number(result.rows[0]?.n || 0) > 0;
+  } catch (error) {
+    logger.warn(
+      `[SorterService] could not read pending-item sends for order ${orderId}: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+    return false;
+  }
+}
+
+/** The latest dispatch time of an order, or null. Never throws. */
+async function lastDispatchedAt(orderId: string, schemaReady: boolean): Promise<string | null> {
+  try {
+    // Two separate MAX values, each read back exactly the way every other
+    // timestamp on the order is (the same column type, the same driver
+    // conversion), and the later one kept.
+    const result = await query<any>(
+      `SELECT (SELECT MAX(j.created_at) FROM rider_jobs j
+                WHERE j.order_id = ? AND j.job_type = 'DELIVERY') AS job_at
+              ${schemaReady
+                ? `, (SELECT MAX(b.created_at) FROM dispatch_batch_items b
+                       WHERE b.order_id = ?) AS batch_at`
+                : ''}`,
+      schemaReady ? [orderId, orderId] : [orderId]
+    );
+    const row = result.rows[0] || {};
+    const times = [row.job_at, row.batch_at]
+      .filter((v) => v !== null && v !== undefined)
+      .map((v) => (v instanceof Date ? v : new Date(v)))
+      .filter((d) => !Number.isNaN(d.getTime()));
+    if (times.length === 0) return null;
+    return new Date(Math.max(...times.map((d) => d.getTime()))).toISOString();
+  } catch (error) {
+    logger.warn(
+      `[SorterService] could not read the dispatch time of order ${orderId}: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+    return null;
+  }
+}
+
 async function getOrderById(orderId: string): Promise<SorterOrderDetail> {
+  const partialSchemaReady = await ensurePartialDispatchSchema();
   const result = await query<any>(`${ORDER_SELECT} WHERE o.id = ?`, [orderId]);
   const row = result.rows[0];
   if (!row) {
@@ -794,6 +895,8 @@ async function getOrderById(orderId: string): Promise<SorterOrderDetail> {
       // Already sent once and still part-finished: the only forward step
       // left is Send Remaining Items, never a second Send Ready Items.
       (String(row.status) === 'PARTIALLY_COMPLETED' && (await sorterDispatchedBefore(orderId))),
+    pending_items_sent: await pendingItemsSentBefore(orderId, partialSchemaReady),
+    last_dispatched_at: await lastDispatchedAt(orderId, partialSchemaReady),
   };
 }
 
@@ -868,6 +971,8 @@ async function updateStatus(
     );
   }
 
+  // The partial-dispatch columns, before any lock is taken (see partialDispatch).
+  const partialSchemaReady = await ensurePartialDispatchSchema();
   const connection = await getClient();
   try {
     await connection.beginTransaction();
@@ -1039,6 +1144,8 @@ async function updateStatus(
     let dispatchRound = 1;
     let sentNow = 0;
     let stillToSend: Array<{ name: string; quantity: number }> = [];
+    // What THIS dispatch sends, per item — named in the business's message.
+    const sentLines: Array<{ name: string; quantity: number }> = [];
     if (target === 'out_for_delivery') {
       const [lineRows]: any = await connection.execute(
         `SELECT id, service_name, quantity, original_quantity,
@@ -1098,7 +1205,21 @@ async function updateStatus(
             `UPDATE order_items SET dispatched_quantity = ? WHERE id = ?`,
             [line.dispatchedBefore + line.sendable, line.id]
           );
+          /*
+           * WHAT THIS BATCH CARRIES, so the rider's card for this round's
+           * delivery shows these quantities and not the whole order's.
+           */
+          if (partialSchemaReady) {
+            await connection.execute(
+              `INSERT INTO dispatch_batch_items
+                 (order_id, dispatch_round, order_item_id, item_name, quantity)
+               VALUES (?, ?, ?, ?, ?)
+               ON DUPLICATE KEY UPDATE item_name = VALUES(item_name), quantity = VALUES(quantity)`,
+              [orderId, dispatchRound, line.id, line.name, line.sendable]
+            );
+          }
         }
+        if (line.sendable > 0) sentLines.push({ name: line.name, quantity: line.sendable });
         const left = line.ordered - line.dispatchedBefore - line.sendable;
         if (left > 0) stillToSend.push({ name: line.name, quantity: left });
       }
@@ -1243,7 +1364,7 @@ async function updateStatus(
     const heldLines = splitSummary.filter((item) => item.pending_quantity > 0);
     const pendingDetail =
       heldLines.length > 0
-        ? `Still being worked on: ${heldLines
+        ? `Order ${order.order_number} — still being worked on: ${heldLines
             .map((item) => `${item.item_name} (${item.pending_quantity})`)
             .join(', ')}.`
         : undefined;
@@ -1256,18 +1377,37 @@ async function updateStatus(
      * generic stage notice is skipped for it so the business gets one
      * message, not two.
      */
-    if (target === 'out_for_delivery' && stillToSend.length > 0) {
-      void notifyOrderPartyOnce(String(order.id), `partial-dispatch:${dispatchRound}`, {
-        type: 'ORDER_STATUS_UPDATE',
-        title: 'Order partially dispatched',
-        body:
-          `${sentNow} piece(s) of order ${order.order_number} have been sent out. ` +
-          `Still pending: ${stillToSend.map((l) => `${l.name} (${l.quantity})`).join(', ')}. ` +
-          'These will follow under the same order number.',
+    /*
+     * EVERY DISPATCH TELLS THE BUSINESS WHAT WENT, AND WHAT IS STILL TO COME.
+     *
+     *   ready items sent, some still pending     "Ready items sent"
+     *   more pending items sent, some still left  "More items sent"
+     *   the last pieces sent (or all in one go)   "Order dispatched"
+     *
+     * Each names the order number and every item and quantity sent now, and
+     * — while anything is left — every item and quantity still pending.
+     * Keyed on the dispatch round, so each dispatch is announced exactly once;
+     * the generic stage notice is not sent as well.
+     */
+    if (target === 'out_for_delivery') {
+      const list = (lines: Array<{ name: string; quantity: number }>) =>
+        lines.map((l) => `${l.name} (${l.quantity})`).join(', ');
+      const partial = stillToSend.length > 0;
+      void notifyOrderPartyOnce(String(order.id), `dispatch:${dispatchRound}`, {
+        type: partial ? 'ORDER_STATUS_UPDATE' : 'OUT_FOR_DELIVERY',
+        title: partial
+          ? dispatchRound > 1 ? 'More items sent' : 'Ready items sent'
+          : 'Order dispatched',
+        body: partial
+          ? `Order ${order.order_number}: sent now — ${list(sentLines)}. ` +
+            `Still pending — ${list(stillToSend)}. ` +
+            'The pending items will follow under the same order number.'
+          : `Order ${order.order_number} has been fully dispatched. ` +
+            `Sent now — ${list(sentLines)}. All items of this order have now been sent.`,
         data: { orderStatus: resolvedStatus },
       }).catch((error) => {
         logger.warn(
-          `[SorterService] partial-dispatch notice failed for ${order.order_number}: ` +
+          `[SorterService] dispatch notice failed for ${order.order_number}: ` +
             (error instanceof Error ? error.message : String(error))
         );
       });
@@ -1443,6 +1583,8 @@ async function setItemPendingQuantity(
   sorterUserId: string,
   reason?: string | null
 ): Promise<ItemPendingResult> {
+  // The partial-dispatch columns, before any lock is taken (see partialDispatch).
+  await ensurePartialDispatchSchema();
   const connection = await getClient();
   try {
     await connection.beginTransaction();

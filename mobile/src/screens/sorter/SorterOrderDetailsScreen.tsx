@@ -10,6 +10,7 @@ import {
   Alert,
   Linking,
   Image,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -45,7 +46,43 @@ import {
   ORDER_LABEL,
 } from '../../utils/businessOrderPdf';
 import { generateSockedDetailsPdf } from '../../utils/sockedDetailsPdf';
+import { generateDispatchedGatePassPdf } from '../../utils/dispatchedGatePassPdf';
+// The same four PDF actions (Open, Print, Share, Save) the rest of the app uses.
+import {
+  runPdfFileAction,
+  PdfFileAction,
+} from '../superadmin/SuperAdminBusinessAccountScreen';
 import { STAGE_META } from './SorterDashboardScreen';
+
+/**
+ * Orders whose Send Pending Items button the Sorter has tapped in this run of
+ * the app. Together with the server's `pending_items_sent` (pending items
+ * actually sent in a later batch, which survives a restart) this is what
+ * enables the order's Dispatched Gate Pass.
+ */
+const sendPendingTappedOrders = new Set<string>();
+
+/**
+ * THE DISPATCHED GATE PASS'S FOUR OPTIONS, in this order. Each runs the app's
+ * existing PDF action (`runPdfFileAction`): View opens the device's PDF
+ * viewer, Print the system print dialog (where a printer is chosen), Save
+ * writes the file to the phone, and Share opens the share sheet.
+ */
+const GATE_PASS_ACTIONS: Array<{ action: PdfFileAction; icon: string; label: string }> = [
+  { action: 'open', icon: 'eye-outline', label: 'View PDF' },
+  { action: 'print', icon: 'print-outline', label: 'Print PDF' },
+  { action: 'save', icon: 'download-outline', label: 'Save PDF' },
+  { action: 'share', icon: 'share-social-outline', label: 'Share PDF' },
+];
+
+/** The phone's Downloads folder, where Save PDF's folder picker opens. */
+function downloadsFolderUri(): string | null {
+  try {
+    return FileSystem.StorageAccessFramework.getUriForDirectoryInRoot('Download');
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The one step available from each stage, the label it carries, and which
@@ -365,6 +402,17 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
   const [isReleasingItems, setIsReleasingItems] = useState(false);
   /** True while the Socked Details document is being produced. */
   const [isBuildingSockedPdf, setIsBuildingSockedPdf] = useState(false);
+  /*
+   * THE DISPATCHED GATE PASS. Disabled until Send Pending Items has been
+   * tapped for this order; `gatePassFile` is the generated PDF the four
+   * actions run on.
+   */
+  const [sendPendingTapped, setSendPendingTapped] = useState(() =>
+    sendPendingTappedOrders.has(String(orderId))
+  );
+  const [isBuildingGatePass, setIsBuildingGatePass] = useState(false);
+  const [gatePassFile, setGatePassFile] = useState<{ uri: string; fileName: string } | null>(null);
+  const [gatePassActionBusy, setGatePassActionBusy] = useState(false);
   /**
    * The three counts, held against the order being viewed.
    *
@@ -883,6 +931,92 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
   };
 
   /**
+   * SEND PENDING ITEMS, as it always opened — and noted for this order, which
+   * is what enables its Dispatched Gate Pass.
+   */
+  const openSendPendingItems = () => {
+    sendPendingTappedOrders.add(String(orderId));
+    setSendPendingTapped(true);
+    setDispatchRemainingOpen(true);
+  };
+
+  /** Enabled once Send Pending Items was tapped, or pending items were sent. */
+  const gatePassEnabled = sendPendingTapped || Boolean(order?.pending_items_sent);
+
+  /**
+   * THE DISPATCHED GATE PASS for this order.
+   *
+   * Establishment, order number and order date at the top; one row per item
+   * with its Ordered, Dispatched and Pending quantities. Ordered is the
+   * item's ordered quantity, Dispatched comes from the order's dispatch
+   * records, and Pending = Ordered − Dispatched. Read from a fresh copy of
+   * the order so the pass reflects the latest send. Then the four options —
+   * View, Print, Save and Share — are offered on that file.
+   */
+  const handleDispatchedGatePass = async () => {
+    if (isBuildingGatePass || !order || !gatePassEnabled) return;
+    try {
+      setIsBuildingGatePass(true);
+      setError('');
+      let current = order;
+      try {
+        const fresh = await sorterApi.getOrderById(String(orderId));
+        if (fresh?.data) current = fresh.data;
+      } catch {
+        // The order on screen is still a valid basis for the pass.
+      }
+      const placed = formatDateTime(current.created_at);
+      const dispatchedAt = current.last_dispatched_at
+        ? formatDateTime(current.last_dispatched_at)
+        : null;
+      const file = await generateDispatchedGatePassPdf({
+        establishment_name: current.customer_name,
+        order_number: current.order_number,
+        order_date: placed.date,
+        // The latest dispatch of this order; a dash if none has gone yet.
+        dispatched_date: dispatchedAt ? dispatchedAt.date : '—',
+        dispatched_time: dispatchedAt ? dispatchedAt.time : '—',
+        rows: current.items.map((item) => {
+          const ordered = Number(item.original_quantity ?? item.quantity ?? 0);
+          const dispatched = Math.min(ordered, Math.max(0, Number(item.dispatched_quantity ?? 0)));
+          return {
+            item_name: item.item_name,
+            ordered_quantity: ordered,
+            dispatched_quantity: dispatched,
+          };
+        }),
+      });
+      // The four options are offered on the file just made.
+      setGatePassFile(file);
+    } catch (err: any) {
+      if (__DEV__) console.error('[Sorter] dispatched gate pass PDF failed', err);
+      setError('Unable to create the Dispatched Gate Pass. Please try again.');
+    } finally {
+      setIsBuildingGatePass(false);
+    }
+  };
+
+  /** Open, Print, Share or Save — the same handler every other PDF uses. */
+  const runGatePassAction = async (action: PdfFileAction) => {
+    if (gatePassActionBusy || !gatePassFile) return;
+    setGatePassActionBusy(true);
+    try {
+      await runPdfFileAction(action, gatePassFile, {
+        printTempName: 'dispatched-gate-pass.pdf',
+        saveName: gatePassFile.fileName,
+        shareTitle: 'Dispatched Gate Pass',
+        savedMessage: 'The Dispatched Gate Pass was saved to Downloads.',
+        // Save opens straight on the phone's Downloads folder.
+        saveInitialDirectory: downloadsFolderUri(),
+      });
+    } catch (err: any) {
+      Alert.alert('PDF', err?.message || 'Could not complete that PDF action.');
+    } finally {
+      setGatePassActionBusy(false);
+    }
+  };
+
+  /**
    * THE SOCKED DETAILS DOCUMENT.
    *
    * Built from what is SAVED in `pending_item` and carried on the order — not
@@ -957,12 +1091,12 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
     if (!action || busyRef.current) return;
 
     /*
-     * AFTER A PARTIAL DISPATCH the forward step is Send Remaining Items: the
+     * AFTER A PARTIAL DISPATCH the forward step is Send Pending Items: the
      * sheet lists what already went, what is ready, and the pending lines to
      * tick, then runs the same dispatch step for the remainder only.
      */
     if (order.stage === 'partially_completed' && order.has_remaining_items) {
-      setDispatchRemainingOpen(true);
+      openSendPendingItems();
       return;
     }
 
@@ -1157,7 +1291,7 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
         extractErrorMessage(
           err,
           saved > 0
-            ? 'The quantities were saved but the items were not sent. Please open Send Remaining Items and retry.'
+            ? 'The quantities were saved but the items were not sent. Please open Send Pending Items and retry.'
             : 'Could not send the remaining items. Please try again.'
         )
       );
@@ -1767,12 +1901,12 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
                 */}
               <TouchableOpacity
                 style={styles.dispatchRemainingBtn}
-                onPress={() => setDispatchRemainingOpen(true)}
+                onPress={openSendPendingItems}
                 disabled={isReleasingItems}
                 activeOpacity={0.85}
               >
                 <Ionicons name="checkmark-done-outline" size={18} color={COLORS.Surface} />
-                <Text style={styles.dispatchRemainingText}>SEND REMAINING ITEMS</Text>
+                <Text style={styles.dispatchRemainingText}>SEND PENDING ITEMS</Text>
               </TouchableOpacity>
             </>
           ) : null}
@@ -1828,7 +1962,7 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
             </View>
             {/* ONE BUTTON AT A TIME: the action button at the foot of the
                 screen is SEND READY ITEMS before the first dispatch and
-                SEND REMAINING ITEMS after it. This card no longer carries a
+                SEND PENDING ITEMS after it. This card no longer carries a
                 second dispatch button of its own. */}
           </View>
         ) : null}
@@ -2197,6 +2331,36 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
           )}
         </TouchableOpacity>
 
+        {/*
+          * DISPATCHED GATE PASS. Disabled until Send Pending Items has been
+          * tapped for this order; enabled for this order after that.
+          */}
+        <TouchableOpacity
+          style={[
+            styles.secondaryButton,
+            (!gatePassEnabled || isBuildingGatePass) && styles.buttonDisabled,
+          ]}
+          onPress={handleDispatchedGatePass}
+          disabled={!gatePassEnabled || isBuildingGatePass}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !gatePassEnabled || isBuildingGatePass }}
+        >
+          {isBuildingGatePass ? (
+            <ActivityIndicator size="small" color={COLORS.Primary} />
+          ) : (
+            <>
+              <Ionicons name="exit-outline" size={20} color={COLORS.Primary} />
+              <Text style={styles.secondaryButtonText}>DISPATCHED GATE PASS</Text>
+            </>
+          )}
+        </TouchableOpacity>
+        {!gatePassEnabled ? (
+          <Text style={styles.gatePassHint}>
+            Available after Send Pending Items is used for this order.
+          </Text>
+        ) : null}
+
         {action ? (
           <TouchableOpacity
             style={[
@@ -2216,7 +2380,7 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
                 <Ionicons name="arrow-forward-circle-outline" size={22} color={COLORS.Surface} />
                 <Text style={styles.primaryButtonText}>
                   {order.stage === 'partially_completed' && order.has_remaining_items
-                    ? 'SEND REMAINING ITEMS'
+                    ? 'SEND PENDING ITEMS'
                     : action.label}
                 </Text>
               </>
@@ -2276,6 +2440,50 @@ export default function SorterOrderDetailsScreen({ navigation, route }: any) {
 
       {/* The release half. Mounted beside the hold half, never instead of
           it: the two are opposite ends of the same workflow. */}
+      {/* The Dispatched Gate Pass's PDF actions, on the file just made. */}
+      <Modal
+        visible={gatePassFile !== null}
+        transparent
+        animationType="slide"
+        onRequestClose={() => !gatePassActionBusy && setGatePassFile(null)}
+      >
+        <View style={styles.gpBackdrop}>
+          <View style={styles.gpSheet}>
+            <View style={styles.gpHeader}>
+              <Text style={styles.gpTitle} numberOfLines={1}>
+                {gatePassFile?.fileName || 'Dispatched Gate Pass'}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setGatePassFile(null)}
+                disabled={gatePassActionBusy}
+                accessibilityLabel="Close"
+              >
+                <Ionicons name="close" size={24} color={COLORS.TextPrimary} />
+              </TouchableOpacity>
+            </View>
+            {gatePassActionBusy ? (
+              <View style={styles.gpChoice}>
+                <ActivityIndicator color={COLORS.Primary} />
+                <Text style={styles.gpChoiceText}>Preparing PDF…</Text>
+              </View>
+            ) : (
+              GATE_PASS_ACTIONS.map(({ action, icon, label }) => (
+                <TouchableOpacity
+                  key={action}
+                  style={styles.gpChoice}
+                  onPress={() => runGatePassAction(action)}
+                  accessibilityRole="button"
+                  accessibilityLabel={label}
+                >
+                  <Ionicons name={icon as any} size={20} color={COLORS.Primary} />
+                  <Text style={styles.gpChoiceText}>{label}</Text>
+                </TouchableOpacity>
+              ))
+            )}
+          </View>
+        </View>
+      </Modal>
+
       <DispatchRemainingItemsModal
         visible={dispatchRemainingOpen}
         orderNumber={order.order_number}
@@ -2669,6 +2877,49 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.Primary,
     letterSpacing: 0.5,
+  },
+  // ---- Dispatched Gate Pass ----
+  gatePassHint: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.xs,
+    color: COLORS.TextSecondary,
+    textAlign: 'center',
+    marginTop: -SPACING.sm,
+    marginBottom: SPACING.md,
+  },
+  gpBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.4)' },
+  gpSheet: {
+    backgroundColor: COLORS.Surface,
+    borderTopLeftRadius: BORDER_RADIUS.lg,
+    borderTopRightRadius: BORDER_RADIUS.lg,
+    padding: SPACING.md,
+    paddingBottom: SPACING.xl,
+  },
+  gpHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    marginBottom: SPACING.sm,
+  },
+  gpTitle: {
+    flex: 1,
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.base,
+    fontWeight: '700',
+    color: COLORS.TextPrimary,
+  },
+  gpChoice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    minHeight: 52,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.Border,
+  },
+  gpChoiceText: {
+    fontFamily: TYPOGRAPHY.fontFamily,
+    fontSize: TYPOGRAPHY.sizes.base,
+    color: COLORS.TextPrimary,
   },
   // ---- Defective piece ----
   /* ---- Pending items / partial completion ---- */

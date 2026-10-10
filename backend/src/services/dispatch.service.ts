@@ -87,6 +87,84 @@ const HOLD_MAX_MINUTES = 45;
 
 export type JobType = 'PICKUP' | 'DELIVERY';
 
+/*
+ * ===================================================================
+ * OPEN REQUESTS AND THEIR TIME SLOT
+ * ===================================================================
+ *
+ * A pickup or dispatch nobody has accepted yet is an OPEN REQUEST, and every
+ * eligible (online) rider sees it — not only the few nearest who were sent a
+ * 90-second offer. It stays visible while its time slot is current, and
+ * disappears once the slot has passed. The first rider to accept takes it.
+ *
+ * THE SLOT is the one the request is due in, in business time:
+ *   PICKUP   — the `pickups` row the Manager's assigned time writes (the
+ *              assigned time plus the slot length). A Manager rescheduling
+ *              to a later time moves it, so the request shows again.
+ *   DELIVERY — the booked delivery slot (`deliveries`). A dispatch the
+ *              Sorter sends after that slot had already ended (a late
+ *              dispatch, or a later batch of pending items) was never due
+ *              in it, so the old slot does not hide it — otherwise those
+ *              items could never be taken, as nothing reschedules a delivery.
+ * A request with no slot recorded has nothing to pass, and stays visible.
+ *
+ * The fragments expect `rj` (rider_jobs), `o` (orders), `pk` (LEFT JOIN
+ * pickups) and `dl` (LEFT JOIN deliveries) in scope — see SLOT_JOINS_SQL.
+ */
+const OPEN_JOB_SQL = `rj.rider_id IS NULL AND rj.status IN ('PENDING','OFFERED','UNASSIGNED')`;
+
+const SLOT_JOINS_SQL = `
+       LEFT JOIN pickups pk    ON pk.order_id = rj.order_id
+       LEFT JOIN deliveries dl ON dl.order_id = rj.order_id`;
+
+/** The end of the request's slot as a business-time DATETIME, or NULL. */
+const SLOT_END_SQL = `(CASE
+    WHEN rj.job_type = 'PICKUP' THEN (CASE
+      WHEN pk.scheduled_date IS NOT NULL THEN TIMESTAMP(pk.scheduled_date,
+        IF(pk.time_slot_end IS NULL OR pk.time_slot_end < pk.time_slot_start, '23:59:59', pk.time_slot_end))
+      WHEN o.assigned_pickup_date IS NOT NULL THEN TIMESTAMP(o.assigned_pickup_date, '23:59:59')
+      ELSE NULL END)
+    ELSE (CASE
+      WHEN dl.scheduled_date IS NOT NULL THEN TIMESTAMP(dl.scheduled_date,
+        IF(dl.time_slot_end IS NULL OR dl.time_slot_end < dl.time_slot_start, '23:59:59', dl.time_slot_end))
+      ELSE NULL END)
+  END)`;
+
+/** Business "now". One bound value: the business timezone offset. */
+const BUSINESS_NOW_SQL = `CONVERT_TZ(NOW(), @@session.time_zone, ?)`;
+
+/**
+ * True while the request may be shown and accepted. TWO bound values, both
+ * the business timezone offset: use `slotParams()`.
+ */
+const SLOT_CURRENT_SQL = `(
+    ${SLOT_END_SQL} IS NULL
+    OR ${SLOT_END_SQL} >= ${BUSINESS_NOW_SQL}
+    OR (rj.job_type = 'DELIVERY'
+        AND CONVERT_TZ(rj.created_at, @@session.time_zone, ?) > ${SLOT_END_SQL})
+  )`;
+
+const slotParams = (): string[] => [config.BUSINESS_TZ_OFFSET, config.BUSINESS_TZ_OFFSET];
+
+/** Whether a job's time slot is still current (see above). */
+async function slotStillCurrent(jobId: string, connection?: any): Promise<boolean> {
+  const sql = `SELECT ${SLOT_CURRENT_SQL} AS current_slot
+                 FROM rider_jobs rj
+                 JOIN orders o ON o.id = rj.order_id
+                 ${SLOT_JOINS_SQL}
+                WHERE rj.id = ?`;
+  const params = [...slotParams(), jobId];
+  let row: any;
+  if (connection) {
+    const [rows]: any = await connection.execute(sql, params);
+    row = rows[0];
+  } else {
+    row = (await query<any>(sql, params)).rows[0];
+  }
+  // A number compare, for the same string-'0' reason as `has_expired`.
+  return Boolean(row) && Number(row.current_slot) === 1;
+}
+
 export interface RiderJob {
   id: string;
   order_id: string;
@@ -632,6 +710,19 @@ async function dispatchJob(
     return { offered: 0, job };
   }
 
+  /*
+   * A REQUEST WHOSE TIME SLOT HAS PASSED IS NOT OFFERED. Riders no longer see
+   * it, so nobody is alerted to it either. It is left UNASSIGNED; a Manager
+   * rescheduling the pickup re-offers it (see `reofferAfterReschedule`).
+   */
+  if (!(await slotStillCurrent(jobId))) {
+    if (job.status !== 'UNASSIGNED') {
+      await query(`UPDATE rider_jobs SET status = 'UNASSIGNED' WHERE id = ?`, [jobId]);
+      logger.info(`[Dispatch] Job ${jobId} (order ${job.order_number}): time slot has passed; not offered`);
+    }
+    return { offered: 0, job: await getJobById(jobId), reason: 'The time slot has passed.' };
+  }
+
   // A delivery is matched on the facility, a pickup on the customer's door.
   let match = matchPointFor(job);
 
@@ -831,23 +922,11 @@ async function acceptJob(jobId: string, riderId: string): Promise<RiderJob> {
     await connection.beginTransaction();
 
     /*
-     * `has_expired` is decided by MySQL, not by comparing a JS Date.
-     *
-     * Reading a DATETIME back through mysql2 reinterprets it in the process
-     * timezone, which is the mirror image of the write bug above: the value
-     * comes back 5.5 hours adrift on this machine. Asking the database
-     * whether its own timestamp has passed sidesteps the conversion.
+     * OPEN TO EVERY ELIGIBLE RIDER. A personal offer row is no longer needed
+     * to accept: any rider who can see the request (it is unaccepted and its
+     * time slot is current) may take it. The 90-second offer timer only
+     * paces the alerts now; it no longer takes the request away.
      */
-    const [offerRows]: any = await connection.execute(
-      `SELECT id, status, (expires_at < NOW()) AS has_expired
-         FROM rider_job_offers
-        WHERE job_id = ? AND rider_id = ? FOR UPDATE`,
-      [jobId, riderId]
-    );
-    const offer = offerRows[0];
-    if (!offer) {
-      throw new AppError('This job was not offered to you.', 403);
-    }
 
     /*
      * ALREADY YOURS: a repeated tap, or a second accept fired while the first
@@ -861,6 +940,7 @@ async function acceptJob(jobId: string, riderId: string): Promise<RiderJob> {
       [jobId]
     );
     const own = ownRows[0];
+    if (!own) throw new AppError('This request no longer exists.', 404);
     if (
       own &&
       own.rider_id !== null &&
@@ -871,25 +951,26 @@ async function acceptJob(jobId: string, riderId: string): Promise<RiderJob> {
       return (await getJobById(jobId)) as RiderJob;
     }
 
-    if (offer.status === 'SUPERSEDED') {
-      throw new AppError('Another rider has already taken this job.', 409);
+    if (own.rider_id !== null || !['PENDING', 'OFFERED', 'UNASSIGNED'].includes(String(own.status))) {
+      throw new AppError(
+        String(own.status) === 'CANCELLED'
+          ? 'This request was cancelled.'
+          : 'Another rider has already taken this job.',
+        409
+      );
     }
-    /*
-     * `has_expired` is compared as a NUMBER, not tested for truthiness.
-     *
-     * The pool runs with `bigNumberStrings: true`, so MySQL returns this
-     * comparison as the STRING '0' or '1' — and '0' is truthy in JavaScript.
-     * Writing `if (offer.has_expired)` therefore rejected every offer as
-     * expired, including one issued a second earlier.
-     */
-    if (offer.status === 'EXPIRED' || Number(offer.has_expired) === 1) {
-      throw new AppError('This offer has expired.', 410);
+    if (!(await slotStillCurrent(jobId, connection))) {
+      throw new AppError('The time slot for this request has passed.', 410);
     }
 
+    /*
+     * FIRST ONE WINS: the conditional UPDATE matches only while nobody holds
+     * the job, so two riders accepting together cannot both get it.
+     */
     const [claimed]: any = await connection.execute(
       `UPDATE rider_jobs
           SET status = 'ASSIGNED', rider_id = ?, assigned_at = NOW()
-        WHERE id = ? AND status = 'OFFERED' AND rider_id IS NULL`,
+        WHERE id = ? AND status IN ('PENDING','OFFERED','UNASSIGNED') AND rider_id IS NULL`,
       [riderId, jobId]
     );
 
@@ -897,9 +978,11 @@ async function acceptJob(jobId: string, riderId: string): Promise<RiderJob> {
       throw new AppError('Another rider has already taken this job.', 409);
     }
 
+    // The accepting rider's row, written whether or not they had an offer.
     await connection.execute(
-      `UPDATE rider_job_offers SET status = 'ACCEPTED', responded_at = NOW()
-        WHERE job_id = ? AND rider_id = ?`,
+      `INSERT INTO rider_job_offers (job_id, rider_id, status, offered_at, expires_at, responded_at)
+       VALUES (?, ?, 'ACCEPTED', NOW(), NOW(), NOW())
+       ON DUPLICATE KEY UPDATE status = 'ACCEPTED', responded_at = NOW()`,
       [jobId, riderId]
     );
 
@@ -1018,15 +1101,23 @@ async function acceptJob(jobId: string, riderId: string): Promise<RiderJob> {
 
 /** The rider passes. The job is re-offered to whoever is next nearest. */
 async function declineJob(jobId: string, riderId: string): Promise<void> {
-  const updated = await query(
-    `UPDATE rider_job_offers SET status = 'DECLINED', responded_at = NOW()
-      WHERE job_id = ? AND rider_id = ? AND status = 'OFFERED'`,
-    [jobId, riderId]
+  /*
+   * A rider can pass on any open request they can see, offer row or not;
+   * passing hides it from that rider only.
+   */
+  const open = await query<any>(
+    `SELECT rj.id FROM rider_jobs rj WHERE rj.id = ? AND ${OPEN_JOB_SQL}`,
+    [jobId]
   );
-
-  if (!updated.rowCount) {
+  if (open.rows.length === 0) {
     throw new AppError('No open offer for this job.', 404);
   }
+  await query(
+    `INSERT INTO rider_job_offers (job_id, rider_id, status, offered_at, expires_at, responded_at)
+     VALUES (?, ?, 'DECLINED', NOW(), NOW(), NOW())
+     ON DUPLICATE KEY UPDATE status = 'DECLINED', responded_at = NOW()`,
+    [jobId, riderId]
+  );
 
   logger.info(`[Dispatch] Rider ${riderId} declined job ${jobId}`);
 
@@ -1068,20 +1159,9 @@ async function holdJob(jobId: string, riderId: string): Promise<RiderJob> {
   try {
     await connection.beginTransaction();
 
-    const [offerRows]: any = await connection.execute(
-      `SELECT id, status, (expires_at < NOW()) AS has_expired
-         FROM rider_job_offers
-        WHERE job_id = ? AND rider_id = ? FOR UPDATE`,
-      [jobId, riderId]
-    );
-    const offer = offerRows[0];
-    if (!offer) throw new AppError('This job was not offered to you.', 403);
-    if (offer.status === 'SUPERSEDED') {
-      throw new AppError('Another rider has already taken this job.', 409);
-    }
-    // Same string-vs-number trap as the accept path above.
-    if (offer.status === 'EXPIRED' || Number(offer.has_expired) === 1) {
-      throw new AppError('This offer has expired.', 410);
+    // Open to any rider who can see the request, as in `acceptJob`.
+    if (!(await slotStillCurrent(jobId, connection))) {
+      throw new AppError('The time slot for this request has passed.', 410);
     }
 
     /*
@@ -1092,7 +1172,7 @@ async function holdJob(jobId: string, riderId: string): Promise<RiderJob> {
     const [claimed]: any = await connection.execute(
       `UPDATE rider_jobs
           SET status = 'HELD', held_at = NOW(), held_by = ?, rider_id = ?
-        WHERE id = ? AND status = 'OFFERED' AND rider_id IS NULL`,
+        WHERE id = ? AND status IN ('PENDING','OFFERED','UNASSIGNED') AND rider_id IS NULL`,
       [riderId, riderId, jobId]
     );
     if (claimed.affectedRows === 0) {
@@ -1100,8 +1180,9 @@ async function holdJob(jobId: string, riderId: string): Promise<RiderJob> {
     }
 
     await connection.execute(
-      `UPDATE rider_job_offers SET status = 'HELD', responded_at = NOW()
-        WHERE job_id = ? AND rider_id = ?`,
+      `INSERT INTO rider_job_offers (job_id, rider_id, status, offered_at, expires_at, responded_at)
+       VALUES (?, ?, 'HELD', NOW(), NOW(), NOW())
+       ON DUPLICATE KEY UPDATE status = 'HELD', responded_at = NOW()`,
       [jobId, riderId]
     );
     await connection.execute(
@@ -1221,6 +1302,7 @@ async function redispatchStaleJobs(): Promise<number> {
        LEFT JOIN customer_addresses ca ON ca.id = o.address_id
        LEFT JOIN business_users bu     ON bu.id = o.business_user_id
        LEFT JOIN businesses b          ON b.id = bu.business_id
+       ${SLOT_JOINS_SQL}
       WHERE rj.status IN ('OFFERED','UNASSIGNED')
         AND rj.dispatch_attempts < ?
         AND NOT EXISTS (
@@ -1239,8 +1321,10 @@ async function redispatchStaleJobs(): Promise<number> {
               -- Or the order carries a typed address with its own fix, which
               -- is the only point an Enter Address Manually order ever has.
               OR (o.manual_latitude IS NOT NULL AND o.manual_longitude IS NOT NULL)
-            )`,
-    [MAX_DISPATCH_ATTEMPTS]
+            )
+        -- Not for a request whose time slot has passed: riders no longer see it.
+        AND ${SLOT_CURRENT_SQL}`,
+    [MAX_DISPATCH_ATTEMPTS, ...slotParams()]
   );
 
   for (const row of stranded.rows) {
@@ -1297,6 +1381,33 @@ async function getJobById(jobId: string): Promise<RiderJob | null> {
   };
 }
 
+/**
+ * A Manager moved an unaccepted pickup to a new time: alert the riders again.
+ *
+ * Riders already SEE it again on their next refresh — the list reads the slot
+ * live — this only re-sends the alert, with a fresh attempt budget. Never
+ * throws; a failure here must not undo the reschedule.
+ */
+async function reofferAfterReschedule(orderId: string): Promise<void> {
+  try {
+    const open = await query<any>(
+      `SELECT rj.id FROM rider_jobs rj
+        WHERE rj.order_id = ? AND rj.job_type = 'PICKUP' AND ${OPEN_JOB_SQL}`,
+      [orderId]
+    );
+    for (const row of open.rows) {
+      const jobId = String(row.id);
+      await query(`UPDATE rider_jobs SET dispatch_attempts = 0 WHERE id = ?`, [jobId]);
+      await dispatchJob(jobId);
+    }
+  } catch (error) {
+    logger.error(
+      `[Dispatch] re-offer after reschedule failed for order ${orderId}: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
 function formatDistance(metres: number): string {
   if (metres < 1000) return `${metres} m`;
   return `${(metres / 1000).toFixed(1)} km`;
@@ -1315,6 +1426,14 @@ export {
   findNearbyRiders,
   getJobById,
   formatDistance,
+  reofferAfterReschedule,
+  slotStillCurrent,
+  OPEN_JOB_SQL,
+  SLOT_JOINS_SQL,
+  SLOT_END_SQL,
+  SLOT_CURRENT_SQL,
+  BUSINESS_NOW_SQL,
+  slotParams,
   OFFER_RADIUS_M,
   OFFER_TTL_SECONDS,
   HOLD_MAX_MINUTES,

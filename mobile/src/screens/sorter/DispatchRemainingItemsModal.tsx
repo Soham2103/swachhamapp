@@ -20,12 +20,12 @@ import { SorterOrderItem } from '../../services/sorterApi';
  * back, as a quantity, when an order is marked ready. This is where those
  * pieces are later sent out.
  *
- * A QUANTITY PER ITEM, NOT A TICK. For every item that still has pieces at
- * the facility, the Sorter enters how many pieces go out THIS time — from 0
- * up to what is left of that item. Whatever is not sent stays pending on
- * the same order for a later Send Remaining Items. The field starts at the
- * pieces already finished and waiting (not pending), so pressing Send
- * without changing anything sends exactly those.
+ * SEND PENDING ITEMS. Lists every pending item with its remaining pending
+ * quantity and an input for how many are COMPLETED NOW (starting at 0).
+ * SEND REMAINING ITEMS sends exactly those pieces — plus any finished pieces
+ * not yet sent — through the order's dispatch, under the same order number.
+ * What is not entered stays pending for the next send; this can be repeated
+ * until nothing is left.
  *
  * Pieces dispatched earlier are shown for reference only and can never be
  * sent again — the server enforces that as well.
@@ -63,24 +63,30 @@ export default function DispatchRemainingItemsModal({
   onDispatch,
   onClose,
 }: Props) {
-  // Lines with something still at the facility, and lines already sent.
-  const open = useMemo(() => items.filter((i) => remainingOf(i) > 0), [items]);
+  /*
+   * THE PENDING ITEMS, each with its remaining pending quantity and an input
+   * for how many of those are COMPLETED NOW. Only what is entered goes out;
+   * the rest stays pending for a later send. Pieces already sent are shown
+   * for reference and can never be sent again (the server enforces it too).
+   */
+  const pendingItems = useMemo(() => items.filter((i) => (i.pending_quantity || 0) > 0), [items]);
   const dispatched = useMemo(() => items.filter((i) => (i.dispatched_quantity ?? 0) > 0), [items]);
+  // Finished but not sent yet (not pending): these go with this send as well.
+  const waiting = useMemo(() => items.filter((i) => readyToSendOf(i) > 0), [items]);
 
   /** What the Sorter typed, per line, as text so a cleared field stays cleared. */
   const [entered, setEntered] = useState<Record<string, string>>({});
 
-  // Every time the sheet opens (or the order reloads), start from the pieces
-  // already finished and waiting.
+  // Every time the sheet opens, the completed quantities start at 0.
   useEffect(() => {
     if (!visible) return;
     const seeded: Record<string, string> = {};
-    for (const item of open) seeded[item.id] = String(readyToSendOf(item));
+    for (const item of pendingItems) seeded[item.id] = '0';
     setEntered(seeded);
-  }, [visible, open]);
+  }, [visible, pendingItems]);
 
-  const rows = open.map((item) => {
-    const max = remainingOf(item);
+  const rows = pendingItems.map((item) => {
+    const max = item.pending_quantity || 0;
     const raw = (entered[item.id] ?? '0').trim();
     let error: string | null = null;
     let send = 0;
@@ -90,15 +96,25 @@ export default function DispatchRemainingItemsModal({
       error = 'Whole pieces only.';
     } else {
       send = Number(raw);
-      if (send > max) error = `Only ${max} piece(s) of this item are left to send.`;
+      if (send > max) error = `Only ${max} piece(s) of this item are pending.`;
     }
     return { item, max, raw, send: error ? 0 : send, error, stays: error ? max : max - send };
   });
 
   const hasError = rows.some((r) => r.error);
-  const totalSend = rows.reduce((sum, r) => sum + r.send, 0);
+  const waitingTotal = waiting.reduce((sum, i) => sum + readyToSendOf(i), 0);
+  const totalSend = rows.reduce((sum, r) => sum + r.send, 0) + waitingTotal;
   const totalStays = rows.reduce((sum, r) => sum + r.stays, 0);
   const canDispatch = !busy && !hasError && totalSend > 0;
+
+  /** The plan: for every line with pieces left, how many go out now. */
+  const plan = (): SendPlanLine[] =>
+    items
+      .filter((i) => remainingOf(i) > 0)
+      .map((i) => {
+        const row = rows.find((r) => r.item.id === i.id);
+        return { orderItemId: i.id, sendQuantity: readyToSendOf(i) + (row ? row.send : 0) };
+      });
 
   const close = () => {
     if (busy) return;
@@ -114,7 +130,7 @@ export default function DispatchRemainingItemsModal({
               <Ionicons name="arrow-back" size={22} color={busy ? COLORS.TextSecondary : COLORS.Primary} />
             </TouchableOpacity>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Send Remaining Items</Text>
+              <Text style={styles.title}>Send Pending Items</Text>
               <Text style={styles.subtitle}>Order {orderNumber}</Text>
             </View>
           </View>
@@ -135,28 +151,43 @@ export default function DispatchRemainingItemsModal({
               </>
             ) : null}
 
-            <Text style={styles.sectionTitle}>Send Now</Text>
-            {open.length === 0 ? (
-              <Text style={styles.empty}>Every piece of this order has already been dispatched.</Text>
+            {waiting.length > 0 ? (
+              <>
+                <Text style={styles.sectionTitle}>Finished, Going With This Send</Text>
+                {waiting.map((item) => (
+                  <View key={item.id} style={styles.doneRow}>
+                    <Ionicons name="arrow-forward-circle" size={18} color={COLORS.Primary} />
+                    <Text style={styles.doneText} numberOfLines={2}>
+                      {item.item_name}
+                    </Text>
+                    <Text style={styles.doneQty}>{readyToSendOf(item)}</Text>
+                  </View>
+                ))}
+              </>
+            ) : null}
+
+            <Text style={styles.sectionTitle}>Pending Items</Text>
+            {pendingItems.length === 0 ? (
+              <Text style={styles.empty}>Nothing is pending on this order.</Text>
             ) : (
               <>
                 <Text style={styles.help}>
-                  Enter how many pieces of each item are going out this time. Anything not sent
-                  stays pending on this order.
+                  Enter how many pieces of each pending item are completed now. Only those are
+                  sent; the rest stays pending on this order.
                 </Text>
                 <View style={styles.headRow}>
                   <Text style={[styles.headCell, styles.colName]}>Item</Text>
-                  <Text style={[styles.headCell, styles.colNum]}>Left</Text>
-                  <Text style={[styles.headCell, styles.colNum]}>Send</Text>
-                  <Text style={[styles.headCell, styles.colNum]}>Stays</Text>
+                  <Text style={[styles.headCell, styles.colNum]}>Pending</Text>
+                  <Text style={[styles.headCell, styles.colNum]}>Done now</Text>
+                  <Text style={[styles.headCell, styles.colNum]}>Still</Text>
                 </View>
                 {rows.map((r) => (
                   <View key={r.item.id}>
                     <View style={styles.row}>
                       <View style={styles.colName}>
                         <Text style={styles.rowName} numberOfLines={2}>{r.item.item_name}</Text>
-                        {(r.item.pending_quantity || 0) > 0 ? (
-                          <Text style={styles.rowMeta}>{r.item.pending_quantity} pending</Text>
+                        {(r.item.dispatched_quantity ?? 0) > 0 ? (
+                          <Text style={styles.rowMeta}>{r.item.dispatched_quantity} already sent</Text>
                         ) : null}
                       </View>
                       <Text style={[styles.num, styles.colNum]}>{r.max}</Text>
@@ -169,7 +200,7 @@ export default function DispatchRemainingItemsModal({
                         keyboardType="number-pad"
                         selectTextOnFocus
                         editable={!busy}
-                        accessibilityLabel={`Pieces of ${r.item.item_name} to send now`}
+                        accessibilityLabel={`Pieces of ${r.item.item_name} completed now`}
                       />
                       <Text style={[styles.num, styles.colNum, r.stays > 0 && styles.stays]}>
                         {r.stays}
@@ -189,15 +220,13 @@ export default function DispatchRemainingItemsModal({
             <TouchableOpacity
               style={[styles.dispatchBtn, !canDispatch && styles.dispatchBtnDisabled]}
               disabled={!canDispatch}
-              onPress={() =>
-                onDispatch(rows.map((r) => ({ orderItemId: r.item.id, sendQuantity: r.send })))
-              }
+              onPress={() => onDispatch(plan())}
               activeOpacity={0.85}
             >
               {busy ? (
                 <ActivityIndicator color={COLORS.Surface} />
               ) : (
-                <Text style={styles.dispatchText}>SEND {totalSend} PIECE(S)</Text>
+                <Text style={styles.dispatchText}>SEND REMAINING ITEMS ({totalSend})</Text>
               )}
             </TouchableOpacity>
           </View>

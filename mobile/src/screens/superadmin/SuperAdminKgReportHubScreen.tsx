@@ -70,6 +70,13 @@ export default function SuperAdminKgReportHubScreen({ navigation }: any) {
           subtitle="Hotels down, items across"
           onPress={() => navigation.navigate('SuperAdminKgPivotReport', { variant: 'hotel-item' })}
         />
+        {/* Hotels down, days across: each hotel's KG for each day. */}
+        <ReportCard
+          icon="today-outline"
+          title="HOTELWISE PER DAY REPORT"
+          subtitle="Hotels down, days across"
+          onPress={() => navigation.navigate('SuperAdminKgPivotReport', { variant: 'hotel-daily' })}
+        />
         {/* One month at a time: a line per day, hotel and item. */}
         <ReportCard
           icon="calendar-outline"

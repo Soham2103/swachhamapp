@@ -1,7 +1,32 @@
-import {
-  ExpoSpeechRecognitionModule,
-  type ExpoSpeechRecognitionErrorCode,
+import { isRunningInExpoGo } from 'expo';
+import type {
+  ExpoSpeechRecognitionModule as SpeechModuleValue,
+  ExpoSpeechRecognitionErrorCode,
 } from 'expo-speech-recognition';
+
+/*
+ * LOADED LAZILY, AND NEVER IN EXPO GO.
+ *
+ * `expo-speech-recognition` looks up its native module the moment it is
+ * imported, and Expo Go does not contain it -- so a plain import crashed the
+ * whole app on launch in Expo Go ("Cannot find native module"). It is now
+ * required on first use, only outside Expo Go, and any failure just means
+ * voice is "unsupported". In an APK built with the module, nothing changes.
+ */
+type SpeechModule = typeof SpeechModuleValue;
+let speechModule: SpeechModule | null | undefined;
+
+function speech(): SpeechModule | null {
+  if (speechModule !== undefined) return speechModule;
+  try {
+    speechModule = isRunningInExpoGo()
+      ? null
+      : (require('expo-speech-recognition').ExpoSpeechRecognitionModule as SpeechModule);
+  } catch {
+    speechModule = null;
+  }
+  return speechModule;
+}
 
 /**
  * SPEAKING TO THE ASSISTANT.
@@ -101,7 +126,8 @@ function failureFor(code: ExpoSpeechRecognitionErrorCode | string): VoiceFailure
  */
 export function isSupported(): boolean {
   try {
-    return ExpoSpeechRecognitionModule.isRecognitionAvailable();
+    const m = speech();
+    return m ? m.isRecognitionAvailable() : false;
   } catch {
     return false;
   }
@@ -124,7 +150,8 @@ export function isSupported(): boolean {
  * the best thing heard means a usable sentence is not thrown away.
  */
 export async function start(): Promise<VoiceResult> {
-  if (!isSupported()) return { ok: false, reason: 'unsupported' };
+  const ExpoSpeechRecognitionModule = speech();
+  if (!ExpoSpeechRecognitionModule || !isSupported()) return { ok: false, reason: 'unsupported' };
 
   /*
    * ASKED ONLY WHEN IT IS WORTH ASKING.
@@ -216,7 +243,7 @@ export async function start(): Promise<VoiceResult> {
  */
 export async function stop(): Promise<void> {
   try {
-    ExpoSpeechRecognitionModule.stop();
+    speech()?.stop();
   } catch {
     /* nothing was listening */
   }

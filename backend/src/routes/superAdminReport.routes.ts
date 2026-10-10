@@ -1,9 +1,14 @@
 import express, { Router, Request, Response, NextFunction } from 'express';
 import { query } from '../config/database';
 import { sendSuccess } from '../utils/response';
+import { AppError } from '../utils/appError';
+import {
+  buildDailyBillingSheet, buildDailyBillingPdf, buildDailyBillingXlsx,
+  dailyBillingFileName, resolveBillingMonth,
+} from '../services/dailyBilling.service';
 import {
   perCustomerKg, totalKg, reportableBusinesses, itemWiseKg,
-  hotelMonthlyKg, itemMonthlyKg, hotelItemKg, dayWiseHotelItemKg,
+  hotelMonthlyKg, itemMonthlyKg, hotelItemKg, dayWiseHotelItemKg, hotelDailyKg,
   PivotReport, scopeLabel,
 } from '../services/kgReport.service';
 import {
@@ -144,6 +149,13 @@ router.get('/reports/kg/hotel-item', async (req: Request, res: Response, next: N
   } catch (error) { next(error); }
 });
 
+/** HOTELWISE PER DAY REPORT — hotels down the side, days across the top. */
+router.get('/reports/kg/hotel-daily', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    sendSuccess(res, await hotelDailyKg(window(req), scope(req)), 'Hotelwise per day KG report fetched');
+  } catch (error) { next(error); }
+});
+
 /** PER CUSTOMER KG. */
 router.get(
   '/reports/kg/business/:businessId',
@@ -272,6 +284,23 @@ router.get('/reports/kg/hotel-monthly.pdf', async (req: Request, res: Response, 
   try {
     const report = await hotelMonthlyKg(window(req), scope(req));
     const title = 'Hotel-wise Monthly KG';
+    const highlights = await scopeHighlights(scope(req));
+    sendPdf(res, await renderKgReportPdf(pivotTable(report, title, 'Hotel Name', highlights)),
+      title, report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+/** HOTELWISE PER DAY REPORT as PDF — one month at a time, so the days fit. */
+router.get('/reports/kg/hotel-daily.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await hotelDailyKg(window(req), scope(req));
+    if (report.columns.length > 31) {
+      throw new AppError(
+        'Choose a single month to download the Hotelwise Per Day Report as a PDF.',
+        400
+      );
+    }
+    const title = 'Hotelwise Per Day Report';
     const highlights = await scopeHighlights(scope(req));
     sendPdf(res, await renderKgReportPdf(pivotTable(report, title, 'Hotel Name', highlights)),
       title, report.from, report.to);
@@ -478,6 +507,45 @@ router.get('/reports/daily', async (req: Request, res: Response, next: NextFunct
  * gives: the app offers Open, Print, Share and Save from one downloaded file,
  * and a viewer handed an attachment tends to jump straight to a save dialog.
  */
+/*
+ * DAILY BILLING FOR THE MONTH — dates down, hotels across, invoice amounts.
+ *
+ *   /reports/daily-billing?month=YYYY-MM        the grid, for screen
+ *   /reports/daily-billing.pdf?month=YYYY-MM    the same, as a document
+ *   /reports/daily-billing.xlsx?month=YYYY-MM   the same, as a worksheet
+ *
+ * All three from one `buildDailyBillingSheet`, whose amounts are the Daily
+ * Report's invoice figures — see dailyBilling.service.
+ */
+router.get('/reports/daily-billing', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const sheet = await buildDailyBillingSheet(resolveBillingMonth(req.query.month));
+    sendSuccess(res, sheet, `Daily billing for ${sheet.month_label}`);
+  } catch (error) { next(error); }
+});
+
+router.get('/reports/daily-billing.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const sheet = await buildDailyBillingSheet(resolveBillingMonth(req.query.month));
+    const pdf = await buildDailyBillingPdf(sheet);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${dailyBillingFileName(sheet, 'pdf')}"`);
+    res.setHeader('Content-Length', String(pdf.length));
+    res.end(pdf);
+  } catch (error) { next(error); }
+});
+
+router.get('/reports/daily-billing.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const sheet = await buildDailyBillingSheet(resolveBillingMonth(req.query.month));
+    const book = buildDailyBillingXlsx(sheet);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${dailyBillingFileName(sheet, 'xlsx')}"`);
+    res.setHeader('Content-Length', String(book.length));
+    res.end(book);
+  } catch (error) { next(error); }
+});
+
 router.get('/reports/daily.pdf', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { from, to } = resolveReportDateRange(

@@ -50,6 +50,18 @@ import { stateKey } from './gstReport.service';
  * who a job is for.
  *
  * ============================================================
+ * THE FIGURES ARE THE INVOICE'S
+ * ============================================================
+ *
+ * A business order's Basic, Discount, Taxable, CGST, SGST, Round Off and
+ * Total are its share of the invoice it was billed on — the invoice's own
+ * stored figures, split across that invoice's orders by billed amount and
+ * settled to the paisa, so they add up to the invoice exactly and its
+ * discount is counted once. See `billedValues` at the foot of this file.
+ * An order not invoiced yet is priced with the invoice formula and no
+ * discount; a direct customer order (never invoiced) as described below.
+ *
+ * ============================================================
  * THE TAX IS COMPUTED, BECAUSE AN ORDER DOES NOT CARRY IT
  * ============================================================
  *
@@ -78,28 +90,50 @@ export interface DailyReportRow {
    * and finally to the individual customer's own name for a direct order.
    */
   establishment_name: string;
-  /** The order's charge before tax. */
+  /**
+   * The order's charge before any discount: billed quantity x rate, as the
+   * invoice lines compute it (for a direct customer order, its charge less
+   * any coupon).
+   */
   basic_amount: number;
+  /** The invoice discount on this order. 0 when not invoiced or no discount. */
+  discount: number;
+  /** Basic less discount — what GST is charged on, as on the invoice. */
+  taxable_amount: number;
   cgst: number;
   sgst: number;
   /**
-   * What the order comes to with tax: basic + CGST + SGST (+ IGST, which is
-   * zero on every intra-state order and is added so an inter-state one does
-   * not read as cheaper than it is).
+   * The order's share of the invoice's rounding to whole rupees, so the
+   * Totals of one invoice's orders add up to the invoice Total. 0 when the
+   * order is not on an invoice.
+   */
+  round_off: number;
+  /**
+   * What is billed for the order: taxable + CGST + SGST (+ IGST, which is
+   * zero on every intra-state order) + round off.
    */
   total: number;
   /** Non-zero only for an inter-state order. Not a printed column. */
   igst: number;
+  /** The invoice the figures came from, or null when not invoiced yet. */
+  invoice_number: string | null;
   /** Not printed. Carried so a figure can be traced back to its order. */
   order_number: string;
+  /** Not printed. The business the order belongs to; null for a direct customer. */
+  business_id?: string | null;
+  /** Not printed. 'hotel' or 'guest' laundry. */
+  laundry_type?: string | null;
 }
 
 export interface DailyReportTotals {
   order_count: number;
   basic_amount: number;
+  discount: number;
+  taxable_amount: number;
   cgst: number;
   sgst: number;
   igst: number;
+  round_off: number;
   /** The Total column added up. */
   total: number;
 }
@@ -219,9 +253,12 @@ export async function buildDailyReport(
   const supplierState = config.COMPANY_STATE;
 
   const { rows } = await query<any>(
-    `SELECT o.order_number,
+    `SELECT o.id,
+            o.order_number,
             o.subtotal,
             o.coupon_discount,
+            o.laundry_type,
+            bu.business_id,
             DATE_FORMAT(CONVERT_TZ(o.created_at, @@session.time_zone, ?), '%Y-%m-%d') AS order_date,
             b.registration_type,
             b.gst_number,
@@ -245,25 +282,60 @@ export async function buildDailyReport(
     [tz, tz, from, to]
   );
 
-  const out: DailyReportRow[] = [];
-
-  for (const row of rows) {
-    /*
-     * REGISTERED, on the same two conditions `buildGstReport` uses. A
-     * business marked B2B with no GSTIN on file is not a registered customer
-     * and is reported as B2C, which is also how it would be invoiced.
-     */
+  /*
+   * REGISTERED, on the same two conditions `buildGstReport` uses. A
+   * business marked B2B with no GSTIN on file is not a registered customer
+   * and is reported as B2C, which is also how it would be invoiced.
+   */
+  const selected = rows.filter((row: any) => {
     const registered =
       String(row.registration_type || '').toUpperCase() === 'B2B' &&
       !!String(row.gst_number || '').trim();
-    if (segment === 'B2B' && !registered) continue;
-    if (segment === 'B2C' && registered) continue;
+    return segment === 'B2B' ? registered : !registered;
+  });
+
+  /*
+   * ====== THE BILLED FIGURES, FROM THE INVOICE ======
+   *
+   * A business order is billed by its invoice, so its figures here are the
+   * invoice's own: `billedValues` finds the invoice each order is on and
+   * hands the order its share of that invoice's stored Sub Total, discount,
+   * taxable value, CGST, SGST, rounding and Total. The shares are split by
+   * the order's billed amount and settled to the paisa, so the orders of one
+   * invoice add up EXACTLY to that invoice — the discount is taken once, by
+   * the invoice, and never applied again here.
+   *
+   * A business order not on any invoice yet is priced with the invoice's own
+   * formula (billed quantity x rate, GST on the taxable value, CGST/SGST
+   * halved with the remainder to SGST) and no discount, because no discount
+   * has been given on it.
+   */
+  const billed = await billedValues(
+    selected.filter((row: any) => row.business_id),
+    gstRate,
+    supplierState
+  );
+
+  const out: DailyReportRow[] = [];
+
+  for (const row of selected) {
+    const fromInvoice = row.business_id ? billed.get(String(row.id)) : undefined;
+    if (fromInvoice) {
+      out.push({
+        date: String(row.order_date),
+        establishment_name: String(row.establishment_name),
+        ...fromInvoice,
+        order_number: String(row.order_number),
+        business_id: String(row.business_id),
+        laundry_type: row.laundry_type || null,
+      });
+      continue;
+    }
 
     /*
-     * The basic amount: what was charged for the laundry, less any coupon.
-     * Taken from `subtotal` rather than `total` so a future tax-bearing order
-     * does not report its tax inside its own basic amount — they are equal on
-     * every row today, which is why this cannot change a figure now.
+     * A DIRECT CUSTOMER ORDER — never invoiced — keeps the figures this
+     * report has always given it: what was charged for the laundry, less
+     * any coupon, with GST computed exactly as the invoice computes it.
      */
     const basic = money(Number(row.subtotal || 0) - Number(row.coupon_discount || 0));
     const tax = money((basic * gstRate) / 100);
@@ -279,8 +351,11 @@ export async function buildDailyReport(
       date: String(row.order_date),
       establishment_name: String(row.establishment_name),
       basic_amount: basic,
+      discount: 0,
+      taxable_amount: basic,
       cgst,
       sgst,
+      round_off: 0,
       /*
        * ADDED FROM THE PARTS, not recomputed as basic x (1 + rate). Each
        * half is already rounded to the paisa, so adding what is PRINTED is
@@ -289,7 +364,10 @@ export async function buildDailyReport(
        */
       total: money(basic + cgst + sgst + igst),
       igst,
+      invoice_number: null,
       order_number: String(row.order_number),
+      business_id: row.business_id ? String(row.business_id) : null,
+      laundry_type: row.laundry_type || null,
     });
   }
 
@@ -297,12 +375,18 @@ export async function buildDailyReport(
     (sum, r) => ({
       order_count: sum.order_count + 1,
       basic_amount: money(sum.basic_amount + r.basic_amount),
+      discount: money(sum.discount + r.discount),
+      taxable_amount: money(sum.taxable_amount + r.taxable_amount),
       cgst: money(sum.cgst + r.cgst),
       sgst: money(sum.sgst + r.sgst),
       igst: money(sum.igst + r.igst),
+      round_off: money(sum.round_off + r.round_off),
       total: money(sum.total + r.total),
     }),
-    { order_count: 0, basic_amount: 0, cgst: 0, sgst: 0, igst: 0, total: 0 }
+    {
+      order_count: 0, basic_amount: 0, discount: 0, taxable_amount: 0,
+      cgst: 0, sgst: 0, igst: 0, round_off: 0, total: 0,
+    }
   );
 
   /*
@@ -349,4 +433,237 @@ export async function buildDailyReport(
     gst_rate: gstRate,
     supplier_state: supplierState,
   };
+}
+
+/* ===================================================================
+ * THE INVOICE'S FIGURES, PER ORDER
+ * =================================================================== */
+
+type BilledFigures = Omit<
+  DailyReportRow,
+  'date' | 'establishment_name' | 'order_number' | 'business_id' | 'laundry_type'
+>;
+
+/** Paise, as an integer, so shares can be settled exactly. */
+const toPaise = (value: number) => Math.round((Number(value) || 0) * 100);
+
+/**
+ * Splits `amount` across `weights` so the parts add up to `amount` exactly,
+ * to the paisa (largest remainder). Equal parts when every weight is zero.
+ */
+function share(amount: number, weights: number[]): number[] {
+  const total = toPaise(amount);
+  const sumW = weights.reduce((s, w) => s + Math.max(0, w), 0);
+  const ws = sumW > 0 ? weights.map((w) => Math.max(0, w)) : weights.map(() => 1);
+  const wTotal = sumW > 0 ? sumW : ws.length;
+  const raw = ws.map((w) => (total * w) / wTotal);
+  const parts = raw.map((r) => Math.trunc(r));
+  let left = total - parts.reduce((s, p) => s + p, 0);
+  const order = raw
+    .map((r, i) => ({ i, rem: Math.abs(r - Math.trunc(r)) }))
+    .sort((a, b) => b.rem - a.rem || a.i - b.i);
+  const step = left >= 0 ? 1 : -1;
+  for (let k = 0; left !== 0 && order.length > 0; k = (k + 1) % order.length) {
+    parts[order[k].i] += step;
+    left -= step;
+  }
+  return parts.map((p) => p / 100);
+}
+
+/** Whole rupees, as the invoice prints its Total (`pdfTheme.wholeRupees`). */
+const wholeRupees = (value: number) => Math.sign(value) * Math.round(Math.abs(value));
+
+/**
+ * The billed amount of each order: SUM over its lines of
+ * (quantity + defective) x rate, each line rounded to the paisa — the same
+ * figure `buildInvoice` puts in its Amount column.
+ */
+async function orderBilledAmounts(orderIds: string[]): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  for (let i = 0; i < orderIds.length; i += 500) {
+    const chunk = orderIds.slice(i, i + 500);
+    if (chunk.length === 0) continue;
+    const { rows } = await query<any>(
+      `SELECT oi.order_id,
+              (oi.quantity + COALESCE(oi.defective_quantity, 0)) AS qty,
+              COALESCE(oi.unit_price, 0) AS rate
+         FROM order_items oi
+        WHERE oi.order_id IN (${chunk.map(() => '?').join(',')})`,
+      chunk
+    );
+    for (const r of rows) {
+      const id = String(r.order_id);
+      const line = money(Number(r.qty || 0) * money(Number(r.rate || 0)));
+      result.set(id, money((result.get(id) || 0) + line));
+    }
+  }
+  return result;
+}
+
+/**
+ * The invoice figures for each business order that is on an invoice.
+ *
+ * WHICH INVOICE: the narrowest non-cancelled invoice of the order's business
+ * whose period covers the order's day and whose laundry type matches (or is
+ * "all"). A shorter daily or custom invoice inside a cycle period is the one
+ * that billed that day — the cycle invoice leaves those days out — so the
+ * narrowest is the right one.
+ *
+ * SHARES ACROSS THE WHOLE INVOICE, not only the orders on this report, so an
+ * order's figures do not change with the date range chosen; a report that
+ * covers an invoice's whole period adds up to that invoice to the paisa.
+ */
+async function billedValues(
+  businessRows: any[],
+  gstRate: number,
+  supplierState: string
+): Promise<Map<string, BilledFigures>> {
+  const figures = new Map<string, BilledFigures>();
+  if (businessRows.length === 0) return figures;
+
+  const businessIds = [...new Set(businessRows.map((r) => String(r.business_id)))];
+  const minDate = businessRows.reduce((m, r) => (r.order_date < m ? r.order_date : m), businessRows[0].order_date);
+  const maxDate = businessRows.reduce((m, r) => (r.order_date > m ? r.order_date : m), businessRows[0].order_date);
+
+  const invoicesResult = await query<any>(
+    `SELECT id, invoice_number, business_id, laundry_type,
+            DATE_FORMAT(period_from, '%Y-%m-%d') AS period_from,
+            DATE_FORMAT(period_to, '%Y-%m-%d') AS period_to,
+            discount_percent, subtotal_amount, taxable_amount, tax_amount, total_amount
+       FROM business_invoices
+      WHERE business_id IN (${businessIds.map(() => '?').join(',')})
+        AND status <> 'CANCELLED'
+        AND period_from <= ? AND period_to >= ?`,
+    [...businessIds, maxDate, minDate]
+  );
+  const invoices = invoicesResult.rows;
+
+  const states = new Map<string, string | null>();
+  for (const r of businessRows) states.set(String(r.business_id), r.state || null);
+
+  /** The narrowest matching invoice for one order, or undefined. */
+  const invoiceFor = (businessId: string, day: string, laundryType: string | null) => {
+    let best: any;
+    let bestSpan = Infinity;
+    for (const inv of invoices) {
+      if (String(inv.business_id) !== businessId) continue;
+      if (inv.period_from > day || inv.period_to < day) continue;
+      if (inv.laundry_type && inv.laundry_type !== laundryType) continue;
+      const span = Date.parse(inv.period_to) - Date.parse(inv.period_from);
+      if (span < bestSpan) {
+        best = inv;
+        bestSpan = span;
+      }
+    }
+    return best;
+  };
+
+  const tz = config.BUSINESS_TZ_OFFSET;
+
+  // Uninvoiced orders: the invoice formula, no discount.
+  const uninvoiced = businessRows.filter(
+    (r) => !invoiceFor(String(r.business_id), String(r.order_date), r.laundry_type || null)
+  );
+  const uninvoicedAmounts = await orderBilledAmounts(uninvoiced.map((r) => String(r.id)));
+  for (const r of uninvoiced) {
+    const basic = uninvoicedAmounts.get(String(r.id)) || 0;
+    const tax = money((basic * gstRate) / 100);
+    const half = money(tax / 2);
+    const intra = !r.state || stateKey(r.state) === stateKey(supplierState);
+    const cgst = intra ? half : 0;
+    const sgst = intra ? money(tax - half) : 0;
+    const igst = intra ? 0 : tax;
+    figures.set(String(r.id), {
+      basic_amount: basic,
+      discount: 0,
+      taxable_amount: basic,
+      cgst,
+      sgst,
+      igst,
+      round_off: 0,
+      total: money(basic + cgst + sgst + igst),
+      invoice_number: null,
+    });
+  }
+
+  // Invoiced orders: one pass per invoice that any order on the report is on.
+  const neededInvoices = new Map<string, any>();
+  for (const r of businessRows) {
+    const inv = invoiceFor(String(r.business_id), String(r.order_date), r.laundry_type || null);
+    if (inv) neededInvoices.set(String(inv.id), inv);
+  }
+
+  for (const inv of neededInvoices.values()) {
+    // Every order of this business in the invoice's period (and laundry
+    // type) whose narrowest invoice is THIS one — the invoice's orders.
+    const { rows: candidates } = await query<any>(
+      `SELECT o.id, o.laundry_type,
+              DATE_FORMAT(CONVERT_TZ(o.created_at, @@session.time_zone, ?), '%Y-%m-%d') AS order_date
+         FROM orders o
+         JOIN business_users bu ON bu.id = o.business_user_id
+        WHERE bu.business_id = ?
+          AND o.status <> 'CANCELLED'
+          AND DATE(CONVERT_TZ(o.created_at, @@session.time_zone, ?)) BETWEEN ? AND ?
+          ${inv.laundry_type ? 'AND o.laundry_type = ?' : ''}
+        ORDER BY o.created_at ASC, o.id ASC`,
+      inv.laundry_type
+        ? [tz, inv.business_id, tz, inv.period_from, inv.period_to, inv.laundry_type]
+        : [tz, inv.business_id, tz, inv.period_from, inv.period_to]
+    );
+    const members = candidates.filter((c: any) => {
+      const owner = invoiceFor(String(inv.business_id), String(c.order_date), c.laundry_type || null);
+      return owner && String(owner.id) === String(inv.id);
+    });
+    if (members.length === 0) continue;
+
+    const amounts = await orderBilledAmounts(members.map((m: any) => String(m.id)));
+    const weights = members.map((m: any) => amounts.get(String(m.id)) || 0);
+
+    // The invoice as stored when it was issued — its own figures.
+    const taxable = money(inv.taxable_amount);
+    const pct = Number(inv.discount_percent || 0);
+    // Invoices issued before the Sub Total was stored (migration 065) carry
+    // 0 there; it is recovered from the taxable value and the discount rate.
+    const storedSubtotal = money(inv.subtotal_amount);
+    const subtotal =
+      storedSubtotal > 0
+        ? storedSubtotal
+        : pct > 0 && pct < 100
+          ? money(taxable / (1 - pct / 100))
+          : taxable;
+    const discountAmount = money(subtotal - taxable);
+    const totalTax = money(inv.tax_amount);
+    const grandTotal = money(inv.total_amount);
+    const roundOff = money(wholeRupees(grandTotal) - grandTotal);
+    const state = states.get(String(inv.business_id)) ?? null;
+    const intra = !state || stateKey(state) === stateKey(supplierState);
+    const halfTax = money(totalTax / 2);
+    const cgstAll = intra ? halfTax : 0;
+    const sgstAll = intra ? money(totalTax - halfTax) : 0;
+    const igstAll = intra ? 0 : totalTax;
+
+    const basicShares = share(subtotal, weights);
+    const discountShares = share(discountAmount, weights);
+    const cgstShares = share(cgstAll, weights);
+    const sgstShares = share(sgstAll, weights);
+    const igstShares = share(igstAll, weights);
+    const roundShares = share(roundOff, weights);
+
+    members.forEach((m: any, i: number) => {
+      const taxableShare = money(basicShares[i] - discountShares[i]);
+      figures.set(String(m.id), {
+        basic_amount: basicShares[i],
+        discount: discountShares[i],
+        taxable_amount: taxableShare,
+        cgst: cgstShares[i],
+        sgst: sgstShares[i],
+        igst: igstShares[i],
+        round_off: roundShares[i],
+        total: money(taxableShare + cgstShares[i] + sgstShares[i] + igstShares[i] + roundShares[i]),
+        invoice_number: String(inv.invoice_number),
+      });
+    });
+  }
+
+  return figures;
 }

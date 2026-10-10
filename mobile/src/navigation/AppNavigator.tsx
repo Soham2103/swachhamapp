@@ -185,6 +185,8 @@ import SorterDefectCaptureScreen
 // unchanged and keep their own routes.
 import SorterBatchProcessingScreen
   from '../screens/sorter/SorterBatchProcessingScreen';
+import SorterLinenPendingScreen
+  from '../screens/sorter/SorterLinenPendingScreen';
 
 import SorterBatchDistributionScreen
   from '../screens/sorter/SorterBatchDistributionScreen';
@@ -251,6 +253,7 @@ import SuperAdminTicketInsightScreen from '../screens/superadmin/SuperAdminTicke
 import SuperAdminGstReportScreen from '../screens/superadmin/SuperAdminGstReportScreen';
 import SuperAdminRegisteredUsersScreen from '../screens/superadmin/SuperAdminRegisteredUsersScreen';
 import SuperAdminDailyReportScreen from '../screens/superadmin/SuperAdminDailyReportScreen';
+import SuperAdminDailyBillingScreen from '../screens/superadmin/SuperAdminDailyBillingScreen';
 import SuperAdminGatePassScreen from '../screens/superadmin/SuperAdminGatePassScreen';
 import SuperAdminEditBusinessScreen from '../screens/superadmin/SuperAdminEditBusinessScreen';
 import SuperAdminEditRequestScreen from '../screens/superadmin/SuperAdminEditRequestScreen';
@@ -783,6 +786,8 @@ function SuperAdminStack() {
       <Stack.Screen name="SorterGatePassScreen">
         {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
       </Stack.Screen>
+      {/* Linen Pending Report: read-only, PDF. */}
+      <Stack.Screen name="SorterLinenPendingScreen" component={SorterLinenPendingScreen} />
       <Stack.Screen
         name="SorterBatchDistributionScreen"
         component={SorterBatchDistributionScreen}
@@ -814,6 +819,11 @@ function SuperAdminStack() {
       <Stack.Screen
         name="SuperAdminDailyReport"
         component={SuperAdminDailyReportScreen}
+      />
+      {/* Daily Billing: a month of invoice amounts, dates down, hotels across. */}
+      <Stack.Screen
+        name="SuperAdminDailyBilling"
+        component={SuperAdminDailyBillingScreen}
       />
       {/* Gate Pass: the Admin's copy, with both formats. The Sorter's
           entry below renders the SAME screen with role="SORTER", which is
@@ -932,6 +942,8 @@ function SorterStack() {
       <Stack.Screen name="SorterGatePassScreen">
         {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
       </Stack.Screen>
+      {/* Linen Pending Report: read-only, PDF. */}
+      <Stack.Screen name="SorterLinenPendingScreen" component={SorterLinenPendingScreen} />
       <Stack.Screen
         name="SorterBatchDistributionScreen"
         component={SorterBatchDistributionScreen}

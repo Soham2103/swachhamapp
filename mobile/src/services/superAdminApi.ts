@@ -1230,15 +1230,44 @@ export interface DailyReportQuery {
   segment: DailySegment;
 }
 
+/** DAILY BILLING FOR THE MONTH — see dailyBilling.service on the server. */
+export interface DailyBillingSheet {
+  month: string;
+  month_label: string;
+  from: string;
+  to: string;
+  columns: Array<{ key: string; label: string }>;
+  days: Array<{
+    sr_no: number;
+    date: string;
+    date_label: string;
+    amounts: Record<string, number>;
+    total: number;
+  }>;
+  column_totals: Record<string, number>;
+  grand_total: number;
+}
+
 export interface DailyReportRow {
   /** YYYY-MM-DD. */
   date: string;
   establishment_name: string;
+  /** Before discount — the invoice's billed amount for the order. */
   basic_amount: number;
+  /** The invoice discount on this order (0 when not invoiced). */
+  discount?: number;
+  /** Basic less discount: what GST is charged on. */
+  taxable_amount?: number;
   cgst: number;
   sgst: number;
   /** Non-zero only on an inter-state order; the layout has no column for it. */
   igst: number;
+  /** The order's share of the invoice's rounding to whole rupees. */
+  round_off?: number;
+  /** What is billed for the order, as on the invoice. */
+  total?: number;
+  /** The invoice the figures came from, or null when not invoiced yet. */
+  invoice_number?: string | null;
   /** Not a printed column — it is what ties a figure back to its order. */
   order_number: string;
 }
@@ -1252,9 +1281,13 @@ export interface DailyReport {
   totals: {
     order_count: number;
     basic_amount: number;
+    discount?: number;
+    taxable_amount?: number;
     cgst: number;
     sgst: number;
     igst: number;
+    round_off?: number;
+    total?: number;
   };
   /** Percent, e.g. 18 — stated so the tax column can be checked. */
   gst_rate: number;
@@ -2468,6 +2501,20 @@ const superAdminApi = {
       + `?businessId=${encodeURIComponent(params.businessId)}`
       + `&date=${encodeURIComponent(params.date)}`,
 
+  /** DAILY BILLING FOR THE MONTH — dates down, hotels across. */
+  getDailyBilling: async (month: string): Promise<DailyBillingSheet> => {
+    const res = await apiClient.get<ApiResponse<DailyBillingSheet>>(
+      '/api/super-admin/reports/daily-billing', { params: { month } }
+    );
+    return res.data.data;
+  },
+
+  dailyBillingPdfUrl: (month: string): string =>
+    `${API_BASE_URL}/api/super-admin/reports/daily-billing.pdf?month=${encodeURIComponent(month)}`,
+
+  dailyBillingXlsxUrl: (month: string): string =>
+    `${API_BASE_URL}/api/super-admin/reports/daily-billing.xlsx?month=${encodeURIComponent(month)}`,
+
   dailyReportPdfUrl: (params: DailyReportQuery): string => {
     const from = params.from || params.date || '';
     const to = params.to || params.date || '';
@@ -2973,6 +3020,14 @@ const superAdminApi = {
     return res.data.data;
   },
 
+  /** HOTELWISE PER DAY REPORT — hotels down, days across. */
+  getHotelDailyKgReport: async (params?: KgReportParams): Promise<KgPivotReport> => {
+    const res = await apiClient.get<ApiResponse<KgPivotReport>>(
+      '/api/super-admin/reports/kg/hotel-daily', { params }
+    );
+    return res.data.data;
+  },
+
   getHotelItemKgReport: async (params?: KgReportParams): Promise<KgPivotReport> => {
     const res = await apiClient.get<ApiResponse<KgPivotReport>>(
       '/api/super-admin/reports/kg/hotel-item', { params }
@@ -3002,7 +3057,7 @@ const superAdminApi = {
    * is why this hands back a URL rather than the bytes — see `authHeader`.
    */
   kgReportPdfUrl: (
-    report: 'hotel-monthly' | 'item-monthly' | 'hotel-item' | 'day-wise',
+    report: 'hotel-monthly' | 'item-monthly' | 'hotel-item' | 'day-wise' | 'hotel-daily',
     params: KgReportParams = {}
   ): string => {
     const query = Object.entries(params)

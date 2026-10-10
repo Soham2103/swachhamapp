@@ -28,7 +28,7 @@ import KgReportFilters, { ALL } from './KgReportFilters';
  * here equals the same cell in the report it came from.
  */
 
-type PivotVariant = 'hotel-monthly' | 'item-monthly' | 'hotel-item';
+type PivotVariant = 'hotel-monthly' | 'item-monthly' | 'hotel-item' | 'hotel-daily';
 
 const VARIANTS: Record<PivotVariant, {
   title: string;
@@ -50,6 +50,12 @@ const VARIANTS: Record<PivotVariant, {
     rowHeading: 'Hotel Name',
     fetch: (params) => superAdminApi.getHotelItemKgReport(params),
   },
+  // Hotels down, one column per day. Opens on the current month (see below).
+  'hotel-daily': {
+    title: 'Hotelwise Per Day Report',
+    rowHeading: 'Hotel Name',
+    fetch: (params) => superAdminApi.getHotelDailyKgReport(params),
+  },
 };
 
 const MONTHS = [
@@ -70,7 +76,11 @@ export default function SuperAdminKgPivotReportScreen({ navigation, route }: any
 
   const now = new Date();
   const [year, setYear] = useState<number>(now.getFullYear());
-  const [month, setMonth] = useState<number | undefined>(undefined);
+  // The per-day grid opens on the current month: a whole year is 365
+  // columns. Every other variant opens on the whole year, as before.
+  const [month, setMonth] = useState<number | undefined>(
+    variant === 'hotel-daily' ? now.getMonth() + 1 : undefined
+  );
 
   /** The two selections. 'all' on both is the report as it has always been. */
   const [businessId, setBusinessId] = useState<string>(ALL);

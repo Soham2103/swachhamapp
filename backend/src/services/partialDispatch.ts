@@ -73,3 +73,162 @@ export async function dispatchedByItem(
     return null;
   }
 }
+
+/* ===================================================================
+ * THE SCHEMA, APPLIED BY THE SERVER ITSELF
+ * =================================================================== */
+
+let schemaReady: Promise<boolean> | null = null;
+
+/**
+ * THE FIRST BATCH OF ORDERS DISPATCHED BEFORE BATCHES WERE RECORDED.
+ *
+ * Where an order's first delivery (round 1) has no batch record but every
+ * LATER round does (or there is none yet), round 1 is exactly what was
+ * dispatched minus what the later rounds carried — so it is filled in from
+ * `dispatched_quantity`. An order with two or more unrecorded rounds cannot
+ * be split exactly and is left alone. Never fails the schema step.
+ */
+async function backfillFirstBatches(): Promise<void> {
+  try {
+    const result = await query(
+      `INSERT IGNORE INTO dispatch_batch_items
+         (order_id, dispatch_round, order_item_id, item_name, quantity)
+       SELECT oi.order_id, 1, oi.id, oi.service_name,
+              GREATEST(COALESCE(oi.dispatched_quantity, 0) - COALESCE((
+                SELECT SUM(b.quantity) FROM dispatch_batch_items b
+                 WHERE b.order_id = oi.order_id AND b.order_item_id = oi.id AND b.dispatch_round <> 1
+              ), 0), 0)
+         FROM order_items oi
+        WHERE COALESCE(oi.dispatched_quantity, 0) > 0
+          AND EXISTS (SELECT 1 FROM rider_jobs j
+                       WHERE j.order_id = oi.order_id AND j.job_type = 'DELIVERY' AND j.dispatch_round = 1)
+          AND NOT EXISTS (SELECT 1 FROM dispatch_batch_items b1
+                           WHERE b1.order_id = oi.order_id AND b1.dispatch_round = 1)
+          AND NOT EXISTS (SELECT 1 FROM rider_jobs j2
+                           WHERE j2.order_id = oi.order_id AND j2.job_type = 'DELIVERY'
+                             AND j2.dispatch_round > 1
+                             AND NOT EXISTS (SELECT 1 FROM dispatch_batch_items b2
+                                              WHERE b2.order_id = j2.order_id
+                                                AND b2.dispatch_round = j2.dispatch_round))`
+    );
+    if (result.rowCount) {
+      logger.info(`[PartialDispatch] recorded ${result.rowCount} first-batch line(s) for earlier dispatches`);
+    }
+  } catch (error) {
+    logger.warn(
+      `[PartialDispatch] first-batch backfill skipped: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
+async function columnExists(table: string, column: string): Promise<boolean> {
+  const r = await query<any>(
+    `SELECT COUNT(*) AS n FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+    [table, column]
+  );
+  return Number(r.rows[0]?.n || 0) > 0;
+}
+
+async function indexExists(table: string, index: string): Promise<boolean> {
+  const r = await query<any>(
+    `SELECT COUNT(*) AS n FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?`,
+    [table, index]
+  );
+  return Number(r.rows[0]?.n || 0) > 0;
+}
+
+/**
+ * MIGRATION 083, APPLIED ON DEMAND — so partial dispatch works whether or not
+ * `npm run migrate` was run after deploying.
+ *
+ * Exactly the steps of `database/migrations/083_partial_dispatch.sql`, each
+ * guarded by its own existence check, so running it on a database that
+ * already has them changes nothing. The backfill runs only in the pass that
+ * adds the column, as in the migration.
+ *
+ * NEVER CALLED INSIDE A TRANSACTION. A schema change waits for every open
+ * transaction on the table, so it is run at server start and before a
+ * Sorter transaction begins — never while one holds row locks. Memoised: the
+ * checks run once per process; a failure is logged and retried next time.
+ */
+export function ensurePartialDispatchSchema(): Promise<boolean> {
+  if (schemaReady) return schemaReady;
+  schemaReady = (async () => {
+    try {
+      if (!(await columnExists('order_items', 'dispatched_quantity'))) {
+        await query(
+          `ALTER TABLE order_items
+             ADD COLUMN dispatched_quantity INT NOT NULL DEFAULT 0 AFTER pending_quantity`
+        );
+        // Orders already handed to delivery have sent everything.
+        await query(
+          `UPDATE order_items oi
+             JOIN orders o ON o.id = oi.order_id
+              SET oi.dispatched_quantity = COALESCE(oi.original_quantity, oi.quantity)
+            WHERE o.status IN ('DELIVERY_ASSIGNED','OUT_FOR_DELIVERY','DELIVERED','COMPLETED')`
+        );
+        // A part-finished order the Sorter has already sent out once.
+        await query(
+          `UPDATE order_items oi
+             JOIN orders o ON o.id = oi.order_id
+              SET oi.dispatched_quantity =
+                    GREATEST(COALESCE(oi.original_quantity, oi.quantity) - COALESCE(oi.pending_quantity, 0), 0)
+            WHERE o.status = 'PARTIALLY_COMPLETED'
+              AND EXISTS (SELECT 1 FROM order_status_history h
+                           WHERE h.order_id = o.id
+                             AND h.order_item_id IS NULL
+                             AND h.notes = 'Marked out_for_delivery by sorter')`
+        );
+        logger.info('[PartialDispatch] added order_items.dispatched_quantity (migration 083)');
+      }
+      if (!(await columnExists('rider_jobs', 'dispatch_round'))) {
+        await query(
+          `ALTER TABLE rider_jobs ADD COLUMN dispatch_round INT NOT NULL DEFAULT 1 AFTER job_type`
+        );
+        logger.info('[PartialDispatch] added rider_jobs.dispatch_round (migration 083)');
+      }
+      if (!(await indexExists('rider_jobs', 'uk_rider_job_order_type_round'))) {
+        await query(
+          `ALTER TABLE rider_jobs
+             ADD UNIQUE KEY uk_rider_job_order_type_round (order_id, job_type, dispatch_round)`
+        );
+      }
+      if (await indexExists('rider_jobs', 'uk_rider_job_order_type')) {
+        await query(`ALTER TABLE rider_jobs DROP INDEX uk_rider_job_order_type`);
+      }
+      /*
+       * WHAT EACH DISPATCH BATCH CARRIED, per item.
+       *
+       * `order_items.dispatched_quantity` is a running total, so it cannot
+       * say what went in the 2nd or 3rd "Send Remaining Items". One row per
+       * (order, dispatch round, item) is written by the Sorter's dispatch, and
+       * the rider's card for that round's DELIVERY job shows exactly those
+       * quantities. A new table, so nothing existing is altered.
+       */
+      await query(
+        `CREATE TABLE IF NOT EXISTS dispatch_batch_items (
+           order_id       BIGINT UNSIGNED NOT NULL,
+           dispatch_round INT NOT NULL,
+           order_item_id  BIGINT UNSIGNED NOT NULL,
+           item_name      VARCHAR(255) NULL,
+           quantity       INT NOT NULL DEFAULT 0,
+           created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+           PRIMARY KEY (order_id, dispatch_round, order_item_id)
+         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+      );
+      await backfillFirstBatches();
+      return true;
+    } catch (error) {
+      logger.error(
+        `[PartialDispatch] could not apply the partial-dispatch schema (migration 083): ` +
+          `${error instanceof Error ? error.message : String(error)}. Run "npm run migrate".`
+      );
+      schemaReady = null;
+      return false;
+    }
+  })();
+  return schemaReady;
+}

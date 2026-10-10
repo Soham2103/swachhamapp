@@ -26,7 +26,7 @@ import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS, SHADOWS } from '../../constants/theme';
 import useRiderStore from '../../store/riderStore';
 import { useAuthStore } from '../../store/authStore';
-import { DoorTicket, HeldJob, JobOffer, RiderJob } from '../../services/riderApi';
+import { BatchItem, DoorTicket, HeldJob, JobOffer, RiderJob } from '../../services/riderApi';
 import JobScheduleLine from '../../components/rider/JobScheduleLine';
 import { canRouteTo, openGoogleMapsRoute } from '../../utils/navigation';
 
@@ -509,15 +509,27 @@ function OfferCard({
    * on the phone's clock agreeing with the server's, which is what an
    * `expires_at` comparison would have required.
    */
-  const [secondsLeft, setSecondsLeft] = useState(offer.expires_in_seconds);
+  /*
+   * OPEN UNTIL ITS TIME SLOT ENDS. Every eligible rider sees the request
+   * while its slot is current, so the card counts down to the end of the
+   * slot (null: no slot, open until someone accepts). An older server sends
+   * only the 90-second offer timer, which is used as before.
+   */
+  const slotTimed = offer.slot_ends_in_seconds !== undefined;
+  const startingSeconds = slotTimed ? offer.slot_ends_in_seconds ?? null : offer.expires_in_seconds;
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(startingSeconds);
 
   useEffect(() => {
-    setSecondsLeft(offer.expires_in_seconds);
-    const timer = setInterval(() => setSecondsLeft((n) => Math.max(0, n - 1)), 1000);
+    setSecondsLeft(startingSeconds);
+    if (startingSeconds === null) return;
+    const timer = setInterval(
+      () => setSecondsLeft((n) => (n === null ? null : Math.max(0, n - 1))),
+      1000
+    );
     return () => clearInterval(timer);
-  }, [offer.expires_in_seconds, offer.offer_id]);
+  }, [startingSeconds, offer.offer_id]);
 
-  const expired = secondsLeft <= 0;
+  const expired = secondsLeft !== null && secondsLeft <= 0;
 
   return (
     <View style={[styles.offerCard, expired && styles.offerCardExpired]}>
@@ -541,7 +553,15 @@ function OfferCard({
 
         <View style={[styles.countdown, expired && styles.countdownExpired]}>
           <Text style={[styles.countdownText, expired && styles.countdownTextExpired]}>
-            {expired ? 'Expired' : `${secondsLeft}s`}
+            {slotTimed
+              ? expired
+                ? 'Slot over'
+                : secondsLeft === null
+                  ? 'Open'
+                  : timeLeftLabel(secondsLeft)
+              : expired
+                ? 'Expired'
+                : `${secondsLeft}s`}
           </Text>
         </View>
       </View>
@@ -576,8 +596,11 @@ function OfferCard({
       </Text>
 
       <Text style={styles.offerMeta}>
-        {offer.order_number} · {offer.item_count} item{offer.item_count === 1 ? '' : 's'}
+        {offer.order_number}
+        {offer.is_batch ? '' : ` · ${offer.item_count} item${offer.item_count === 1 ? '' : 's'}`}
       </Text>
+      {/* A batch: what THIS batch dispatched, with the order's own total. */}
+      <BatchBox job={offer} />
 
       {/*
         WHEN IT IS DUE, under what and where it is.
@@ -637,6 +660,67 @@ function OfferCard({
   );
 }
 
+/** "1 h 20 min left", "35 min left", "40s left" — time until the slot ends. */
+function timeLeftLabel(seconds: number): string {
+  if (seconds >= 3600) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    return `${h} h${m ? ` ${m} min` : ''} left`;
+  }
+  if (seconds >= 60) return `${Math.floor(seconds / 60)} min left`;
+  return `${seconds}s left`;
+}
+
+/**
+ * WHAT THIS BATCH DISPATCHED, on a rider's request or job card.
+ *
+ * Shown only for a dispatch the Sorter sent as one of several batches. The
+ * count is THIS batch's own — its items and quantities added up — never the
+ * whole order's; the order's total is kept underneath as "Order total", and
+ * the order number stays on the card above. Nothing is shown for a pickup or
+ * a dispatch of the whole order at once.
+ */
+function BatchBox({
+  job,
+}: {
+  job: {
+    is_batch?: boolean;
+    dispatch_round?: number;
+    batch_items?: BatchItem[];
+    batch_quantity?: number | null;
+    batch_item_count?: number | null;
+    total_quantity?: number;
+  };
+}) {
+  if (!job.is_batch) return null;
+  const items = job.batch_items || [];
+  // Counted from the batch's own lines; the server's figures when the lines
+  // are not available.
+  const pieces = items.length
+    ? items.reduce((sum, item) => sum + item.quantity, 0)
+    : job.batch_quantity ?? 0;
+  const lines = items.length ? items.length : job.batch_item_count ?? 0;
+  return (
+    <View style={styles.batchBox}>
+      <Text style={styles.batchTitle}>
+        BATCH {job.dispatch_round ?? 1} · DISPATCHED {pieces} PC{pieces === 1 ? '' : 'S'} ·{' '}
+        {lines} ITEM{lines === 1 ? '' : 'S'}
+      </Text>
+      {items.map((item) => (
+        <View key={item.order_item_id} style={styles.batchRow}>
+          <Text style={styles.batchItem} numberOfLines={1}>
+            {item.item_name}
+          </Text>
+          <Text style={styles.batchQty}>×{item.quantity}</Text>
+        </View>
+      ))}
+      {job.total_quantity ? (
+        <Text style={styles.batchTotal}>Order total: {job.total_quantity} pcs</Text>
+      ) : null}
+    </View>
+  );
+}
+
 /* =====================================================
  * HELD CARD
  * ===================================================== */
@@ -673,6 +757,7 @@ function HeldCard({ job, onStart }: { job: HeldJob; onStart: () => void }) {
         </Text>
       ) : null}
       <Text style={styles.jobMeta}>{job.order_number}</Text>
+      <BatchBox job={job} />
       {/* The same schedule the offer card showed, so parking a job does not
           lose the one fact that decides when to come back for it. */}
       <JobScheduleLine
@@ -734,8 +819,11 @@ function JobCard({ job, onPress }: { job: RiderJob; onPress: () => void }) {
         <Text style={styles.jobMeta}>
           {job.job_type === 'PICKUP' ? 'Pickup' : 'Delivery'} · {job.order_number} ·{' '}
           {JOB_STATUS_LABEL[job.status] || job.status}
-          {job.item_count ? ` · ${job.item_count} item${job.item_count === 1 ? '' : 's'}` : ''}
+          {!job.is_batch && job.item_count
+            ? ` · ${job.item_count} item${job.item_count === 1 ? '' : 's'}`
+            : ''}
         </Text>
+        <BatchBox job={job} />
         {/* Both legs on the accepted job too — this is the card a rider works
             their round from, so it is where the times matter most. */}
         <JobScheduleLine
@@ -1134,6 +1222,24 @@ const styles = StyleSheet.create({
     color: COLORS.TextSecondary,
     marginTop: SPACING.xs,
   },
+  // What one batch of a partly-dispatched order carries.
+  batchBox: {
+    marginTop: SPACING.xs,
+    paddingVertical: SPACING.xs,
+    paddingHorizontal: SPACING.sm,
+    borderRadius: 8,
+    backgroundColor: '#EEF6FF',
+  },
+  batchTitle: {
+    fontSize: TYPOGRAPHY.sizes.xs,
+    fontWeight: '800',
+    color: COLORS.Primary,
+    letterSpacing: 0.3,
+  },
+  batchRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 2 },
+  batchItem: { flex: 1, fontSize: TYPOGRAPHY.sizes.xs, color: COLORS.TextPrimary },
+  batchQty: { fontSize: TYPOGRAPHY.sizes.xs, fontWeight: '700', color: COLORS.TextPrimary },
+  batchTotal: { fontSize: TYPOGRAPHY.sizes.xs, color: COLORS.TextSecondary, marginTop: 4 },
   offerActions: {
     flexDirection: 'row',
     gap: SPACING.sm,

@@ -34,6 +34,7 @@ import adminRoutes from './routes/admin.routes';
 import riderRoutes from './routes/rider.routes';
 import ticketRoutes from './routes/ticket.routes';
 import pushRoutes from './routes/push.routes';
+import { ensurePartialDispatchSchema } from './services/partialDispatch';
 
 const app = express();
 const server = http.createServer(app);
@@ -224,6 +225,13 @@ server.listen(PORT, '0.0.0.0', () => {
    * Super Admin has saved a recipient -- see the service.
    */
   startDailyReportWhatsAppSchedule();
+
+  /*
+   * The partial-dispatch columns (migration 083), applied if they are not
+   * there yet, so Send Pending Items works without a manual migrate. Fired
+   * once at start, before any Sorter transaction can be holding the tables.
+   */
+  void ensurePartialDispatchSchema();
 });
 
 // Graceful Shutdown

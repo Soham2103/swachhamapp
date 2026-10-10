@@ -501,10 +501,33 @@ export default function RiderJobDetailsScreen() {
           </View>
         ) : null}
 
+        {/* ---------- THIS BATCH ----------
+            When the order is sent in batches, what THIS delivery carries:
+            this batch's items and quantities only, counted from the batch. */}
+        {job.is_batch && (job.batch_items?.length ?? 0) > 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.cardLabel}>
+              BATCH {job.dispatch_round ?? 1} · DISPATCHED {job.batch_quantity ?? 0} PIECE
+              {job.batch_quantity === 1 ? '' : 'S'} · {job.batch_item_count ?? 0} LINE
+              {job.batch_item_count === 1 ? '' : 'S'}
+            </Text>
+            {(job.batch_items || []).map((item, index) => (
+              <View key={`batch-${item.order_item_id}-${index}`} style={styles.itemRow}>
+                <Text style={styles.itemName} numberOfLines={1}>
+                  {item.item_name}
+                </Text>
+                <Text style={styles.itemQty}>×{item.quantity}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
         {/* ---------- WHAT ----------
-            Pieces only. A rider is never shown what an order is worth. */}
+            Pieces only. A rider is never shown what an order is worth.
+            On a batch this is the WHOLE ORDER, kept as it always was. */}
         <View style={styles.card}>
           <Text style={styles.cardLabel}>
+            {job.is_batch ? 'WHOLE ORDER · ' : ''}
             {job.total_quantity} PIECE{job.total_quantity === 1 ? '' : 'S'} · {job.item_count} LINE
             {job.item_count === 1 ? '' : 'S'}
           </Text>

@@ -5,7 +5,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS } from '../../constants/theme';
+import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS, SHADOWS } from '../../constants/theme';
 import {
   CHANNEL_COLORS, CHANNEL_ORDER, CHANNEL_LABELS, formatCurrency,
 } from '../../constants/chartTheme';
@@ -368,13 +368,18 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
             accept; the first to do so grants it and the other's button
             goes. Placed above the read-only entries because it is work
             waiting to be done rather than a report. */}
+        {/* HIGHLIGHTED so it stands out from the plain entries around it:
+            filled in the brand colour, bold uppercase label. Same position,
+            same destination. */}
         <TouchableOpacity
-          style={[styles.wideAction, { marginBottom: SPACING.sm }]}
+          style={[styles.wideAction, styles.wideActionHighlight, { marginBottom: SPACING.sm }]}
           onPress={() => navigation.navigate('SuperAdminOrderRequests')}
+          accessibilityRole="button"
+          accessibilityLabel="Order Requests"
         >
-          <Ionicons name="checkmark-done-outline" size={18} color={COLORS.Primary} />
-          <Text style={styles.wideActionText}>Order Requests</Text>
-          <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
+          <Ionicons name="checkmark-done-outline" size={20} color={COLORS.Surface} />
+          <Text style={[styles.wideActionText, styles.wideActionHighlightText]}>ORDER REQUESTS</Text>
+          <Ionicons name="chevron-forward" size={20} color={COLORS.Surface} />
         </TouchableOpacity>
 
         {/* SORTER: the Sorter's own dashboard, opened from here.
@@ -663,7 +668,20 @@ const styles = StyleSheet.create({
   },
   wideActionText: {
     fontFamily: TYPOGRAPHY.fontFamily, fontSize: TYPOGRAPHY.sizes.sm,
-    fontWeight: '600', color: COLORS.TextPrimary, flex: 1,
+    fontWeight: '700', color: COLORS.TextPrimary, flex: 1,
+  },
+  /* Order Requests only: the one entry that should catch the eye. */
+  wideActionHighlight: {
+    backgroundColor: COLORS.Primary,
+    borderColor: COLORS.PrimaryDark,
+    borderWidth: 2,
+    ...SHADOWS.light,
+  },
+  wideActionHighlightText: {
+    color: COLORS.Surface,
+    fontWeight: '800',
+    fontSize: TYPOGRAPHY.sizes.base,
+    letterSpacing: 0.8,
   },
   errorBox: {
     flexDirection: 'row', alignItems: 'center', gap: SPACING.xs,

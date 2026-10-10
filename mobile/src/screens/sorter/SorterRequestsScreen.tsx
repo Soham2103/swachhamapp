@@ -15,7 +15,7 @@ import { COLORS, SPACING, TYPOGRAPHY, BORDER_RADIUS, SHADOWS } from '../../const
 import sorterApi, { SorterOrderSummary, SorterStage } from '../../services/sorterApi';
 import { extractErrorMessage } from '../../services/api';
 import { formatWeightKg, formatDateTime } from '../../utils/businessOrderPdf';
-import { formatLongDate, previousDayKey, todayKey } from '../../utils/sorterDates';
+import { formatLongDate, todayKey } from '../../utils/sorterDates';
 import SorterCalendar from '../../components/sorter/SorterCalendar';
 import { STAGE_META } from './sorterStageMeta';
 
@@ -26,7 +26,9 @@ import { STAGE_META } from './sorterStageMeta';
  * `mode` route param:
  *
  *   today    — the current business day, resolved and filtered on the server
- *   previous — a past day the sorter picks from the calendar
+ *   previous — a From Date / To Date range the sorter picks (both days
+ *              included), listing every order placed in it, whatever its
+ *              status
  *
  * Both read the existing /api/sorter/orders endpoint and its existing date
  * filter, so there is no second source of request data.
@@ -60,30 +62,20 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
    * just after midnight IST from being filed under the previous UTC day.
    */
   const [shownDate, setShownDate] = useState<string | null>(isToday ? todayKey() : null);
-  /** The past day the sorter picked. Only used in previous mode. */
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   /*
-   * THE OPTIONAL DATE RANGE on Previous Requests.
+   * THE DATE RANGE on Previous Requests — the only date control there.
    *
-   * Both null is the screen exactly as it was: one day, picked from the
-   * calendar. Setting either end switches to a span, and clearing them puts
-   * the single-day view back -- which is what "unchanged when no range is
-   * selected" has to mean to be worth anything.
-   *
-   * Held separately from `selectedDate` rather than overloading it, so
-   * leaving the range does not have to reconstruct the day that was showing
-   * before it.
+   * There is no single-day picker any more: the sorter picks a From Date and
+   * a To Date, and every order placed in that span (both days included) is
+   * listed, whatever its status. Nothing loads until both ends are set.
    */
   const [rangeFrom, setRangeFrom] = useState<string | null>(null);
   const [rangeTo, setRangeTo] = useState<string | null>(null);
-  /** Which field the calendar is open for: the single day, or an end. */
-  const [pickingFor, setPickingFor] = useState<'day' | 'from' | 'to'>('day');
-  // Previous Requests opens straight onto the calendar: picking a day is the
-  // first thing the sorter has to do here.
+  /** Which end the calendar is open for. */
+  const [pickingFor, setPickingFor] = useState<'from' | 'to'>('from');
+  // Previous Requests opens straight onto the calendar for the From Date:
+  // picking the range is the first thing the sorter has to do here.
   const [isCalendarOpen, setIsCalendarOpen] = useState(!isToday);
-
-  /** Previous Requests stops at yesterday; today has its own page. */
-  const maxSelectableDate = useMemo(() => previousDayKey(todayKey()), []);
 
   /**
    * One fetch for both modes.
@@ -94,40 +86,41 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
    */
   const load = useCallback(
     async (
-      dateKey?: string | null,
       silent = false,
       range?: { from: string | null; to: string | null }
     ) => {
-      const hasRange = Boolean(range && (range.from || range.to));
-      if (!isToday && !dateKey && !hasRange) return;
+      // Previous Requests needs both ends of the range before it asks.
+      const hasRange = Boolean(range?.from && range?.to);
+      if (!isToday && !hasRange) return;
       try {
         setError('');
         // A silent load keeps the current list on screen — used by
         // pull-to-refresh and by the reload that runs on returning here.
         if (!silent) setIsLoading(true);
         /*
-         * A RANGE WINS OVER THE SINGLE DAY on this screen, and `today` wins
-         * over both -- the server applies the same precedence, so the two
-         * cannot disagree about which day the shop floor is looking at.
+         * Today's Requests are unchanged. Previous Requests send the range
+         * with `allStatuses`, so every order placed in it is listed — not
+         * only the ones still in a Sorter stage.
          */
         const response = await sorterApi.getOrders(
           undefined,
           isToday
             ? { today: true }
-            : hasRange
-              ? { from: range?.from || undefined, to: range?.to || undefined }
-              : { date: dateKey as string }
+            : {
+                from: range?.from || undefined,
+                to: range?.to || undefined,
+                allStatuses: true,
+                limit: 500,
+              }
         );
         // An empty array is a normal answer, not a failure.
         setOrders(response.data?.orders || []);
-        // A range has no single day to show; the header states the span
-        // instead, so this is left as whatever it was.
-        if (!hasRange) {
-          setShownDate(response.data?.business_date || dateKey || todayKey());
+        // A range has no single day to show; the header states the span.
+        if (isToday) {
+          setShownDate(response.data?.business_date || todayKey());
         }
       } catch (err: any) {
         setOrders([]);
-        if (!isToday && dateKey) setShownDate(dateKey);
         setError(extractErrorMessage(err, 'Failed to load requests'));
       } finally {
         setIsLoading(false);
@@ -136,9 +129,6 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
     },
     [isToday]
   );
-
-  /** The day a reload should ask for: null in today mode, the picked day otherwise. */
-  const activeDate = isToday ? null : selectedDate;
 
   useEffect(() => {
     // Coming back from the order details screen refreshes in place, so a
@@ -152,22 +142,24 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
     const offFocus = navigation.addListener('focus', () => {
       if (!leftScreen.current) return;
       leftScreen.current = false;
-      if (isToday || selectedDate || rangeFrom || rangeTo) {
-        load(selectedDate, true, { from: rangeFrom, to: rangeTo });
+      if (isToday || (rangeFrom && rangeTo)) {
+        load(true, { from: rangeFrom, to: rangeTo });
       }
     });
 
-    // Today loads straight away; a past day only loads once one is picked,
-    // and a range loads as soon as either end is set.
-    if (isToday || selectedDate || rangeFrom || rangeTo) {
-      load(selectedDate, false, { from: rangeFrom, to: rangeTo });
+    // Today loads straight away; Previous Requests load once both the From
+    // Date and the To Date are set.
+    if (isToday || (rangeFrom && rangeTo)) {
+      load(false, { from: rangeFrom, to: rangeTo });
+    } else {
+      setOrders([]);
     }
 
     return () => {
       offBlur();
       offFocus();
     };
-  }, [navigation, load, isToday, selectedDate, rangeFrom, rangeTo]);
+  }, [navigation, load, isToday, rangeFrom, rangeTo]);
 
   /** Choosing a day is all it takes — the effect above fetches it. */
   const onPickDate = (dateKey: string) => {
@@ -183,29 +175,32 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
         return;
       }
       setRangeFrom(dateKey);
-    } else if (pickingFor === 'to') {
+      // With no To Date yet, go straight on to picking it.
+      if (!rangeTo) {
+        setPickingFor('to');
+        setIsCalendarOpen(true);
+      }
+    } else {
       if (rangeFrom && dateKey < rangeFrom) {
         Alert.alert('Invalid date range', 'To Date cannot be earlier than From Date.');
         return;
       }
       setRangeTo(dateKey);
-    } else {
-      setSelectedDate(dateKey);
-      // Picking a single day means "show me this day": leave the range, or
-      // the list would keep showing the span and ignore the choice.
-      setRangeFrom(null);
-      setRangeTo(null);
+      // With no From Date yet, go on to picking it.
+      if (!rangeFrom) {
+        setPickingFor('from');
+        setIsCalendarOpen(true);
+      }
     }
   };
 
-  /** Back to one day, with the single-day view exactly as it was. */
+  /** Empties both ends; the list waits for a new range. */
   const clearRange = () => {
     setRangeFrom(null);
     setRangeTo(null);
   };
 
-  const retry = () =>
-    load(activeDate, false, { from: rangeFrom, to: rangeTo });
+  const retry = () => load(false, { from: rangeFrom, to: rangeTo });
 
   /** The stage chips narrow whatever day is on screen. */
   const visibleOrders = useMemo(
@@ -213,9 +208,9 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
     [orders, filter]
   );
 
-  /** True once there is a day — or a span — to show results for. */
-  const hasRange = Boolean(rangeFrom || rangeTo);
-  const hasDate = isToday || Boolean(selectedDate) || hasRange;
+  /** True once there is a day — or a complete range — to show results for. */
+  const hasRange = Boolean(rangeFrom && rangeTo);
+  const hasDate = isToday || hasRange;
 
   const listHeader = (
     <View>
@@ -226,33 +221,8 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
         </View>
       ) : (
         <View style={styles.dateBlock}>
-          <Text style={styles.dateEyebrow}>Select Date</Text>
-          <TouchableOpacity
-            style={styles.datePickerButton}
-            onPress={() => { setPickingFor('day'); setIsCalendarOpen(true); }}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel="Choose a date"
-          >
-            <Ionicons name="calendar-outline" size={22} color={COLORS.Primary} />
-            <Text style={styles.datePickerText} numberOfLines={1}>
-              {selectedDate ? formatLongDate(selectedDate) : 'Select Date'}
-            </Text>
-            <Ionicons name="chevron-down" size={20} color={COLORS.TextSecondary} />
-          </TouchableOpacity>
-
-          {/*
-            * THE RANGE, UNDER THE SINGLE DAY RATHER THAN INSTEAD OF IT.
-            *
-            * Both ends empty and this screen behaves exactly as before.
-            * Setting either one switches to the span and the single-day
-            * button above stops driving the list -- which is why Clear is
-            * offered the moment a range exists, so there is always a way
-            * back to the view the sorter knows.
-            */}
-          <Text style={[styles.dateEyebrow, { marginTop: SPACING.md }]}>
-            Or a date range
-          </Text>
+          {/* THE RANGE — From Date and To Date, both days included. */}
+          <Text style={styles.dateEyebrow}>Date range</Text>
           <View style={styles.rangeRow}>
             <TouchableOpacity
               style={[styles.rangeButton, rangeFrom && styles.rangeButtonSet]}
@@ -261,9 +231,9 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
               accessibilityRole="button"
               accessibilityLabel={rangeFrom ? `From ${formatLongDate(rangeFrom)}` : 'From date'}
             >
-              <Text style={styles.rangeLabel}>FROM</Text>
+              <Text style={styles.rangeLabel}>FROM DATE</Text>
               <Text style={styles.rangeValue} numberOfLines={1}>
-                {rangeFrom ? formatLongDate(rangeFrom) : 'Any'}
+                {rangeFrom ? formatLongDate(rangeFrom) : 'Select'}
               </Text>
             </TouchableOpacity>
 
@@ -274,14 +244,14 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
               accessibilityRole="button"
               accessibilityLabel={rangeTo ? `To ${formatLongDate(rangeTo)}` : 'To date'}
             >
-              <Text style={styles.rangeLabel}>TO</Text>
+              <Text style={styles.rangeLabel}>TO DATE</Text>
               <Text style={styles.rangeValue} numberOfLines={1}>
-                {rangeTo ? formatLongDate(rangeTo) : 'Any'}
+                {rangeTo ? formatLongDate(rangeTo) : 'Select'}
               </Text>
             </TouchableOpacity>
           </View>
 
-          {hasRange ? (
+          {rangeFrom || rangeTo ? (
             <TouchableOpacity
               style={styles.rangeClear}
               onPress={clearRange}
@@ -321,7 +291,7 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
 
           <Text style={styles.sectionTitle}>
             {hasRange
-              ? `REQUESTS FROM ${(rangeFrom ? formatLongDate(rangeFrom) : 'ANY').toUpperCase()} TO ${(rangeTo ? formatLongDate(rangeTo) : 'ANY').toUpperCase()}`
+              ? `REQUESTS FROM ${formatLongDate(rangeFrom as string).toUpperCase()} TO ${formatLongDate(rangeTo as string).toUpperCase()}`
               : shownDate
                 ? `REQUESTS FOR ${formatLongDate(shownDate).toUpperCase()}`
                 : 'REQUESTS'}
@@ -358,6 +328,12 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
           {meta ? (
             <View style={[styles.statusPill, { backgroundColor: meta.color }]}>
               <Text style={styles.statusText}>{meta.label}</Text>
+            </View>
+          ) : item.status ? (
+            // Previous Requests list every status; one outside the Sorter's
+            // own stages shows its plain status.
+            <View style={[styles.statusPill, { backgroundColor: COLORS.TextSecondary }]}>
+              <Text style={styles.statusText}>{item.status.replace(/_/g, ' ')}</Text>
             </View>
           ) : null}
         </View>
@@ -421,7 +397,9 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
       return (
         <View style={styles.emptyBlock}>
           <Ionicons name="calendar-outline" size={44} color={COLORS.TextSecondary} />
-          <Text style={styles.emptyText}>Select a date to see its requests</Text>
+          <Text style={styles.emptyText}>
+            Select a From Date and a To Date to see the requests in that range
+          </Text>
         </View>
       );
     }
@@ -429,7 +407,7 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
       <View style={styles.emptyBlock}>
         <Ionicons name="document-outline" size={44} color={COLORS.TextSecondary} />
         <Text style={styles.emptyText}>
-          {hasRange ? 'No requests found in this date range.' : 'No requests found for this date.'}
+          {isToday ? 'No requests found for this date.' : 'No requests found in this date range.'}
         </Text>
       </View>
     );
@@ -455,7 +433,7 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
         {!isToday ? (
           <TouchableOpacity
             style={styles.headerAction}
-            onPress={() => { setPickingFor('day'); setIsCalendarOpen(true); }}
+            onPress={() => { setPickingFor(rangeFrom && !rangeTo ? 'to' : 'from'); setIsCalendarOpen(true); }}
             accessibilityRole="button"
             accessibilityLabel="Open calendar"
           >
@@ -478,9 +456,7 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
             onRefresh={() => {
               if (!hasDate) return;
               setIsRefreshing(true);
-              // Keep the range on refresh, or a pull would drop back to the
-              // single day (or do nothing when no single day was picked).
-              load(activeDate, true, { from: rangeFrom, to: rangeTo });
+              load(true, { from: rangeFrom, to: rangeTo });
             }}
             colors={[COLORS.Primary]}
             tintColor={COLORS.Primary}
@@ -488,23 +464,13 @@ export default function SorterRequestsScreen({ route, navigation }: any) {
         }
       />
 
-      {/* Past days only: today has its own page, so the calendar stops at yesterday. */}
+      {/* The range calendar; a range may run up to and including today. */}
       {!isToday ? (
         <SorterCalendar
           visible={isCalendarOpen}
-          value={
-            pickingFor === 'from' ? rangeFrom
-              : pickingFor === 'to' ? rangeTo
-                : selectedDate
-          }
-          // The single day stops at yesterday (today has its own page); a
-          // range may run up to and including today.
-          maxDate={pickingFor === 'day' ? maxSelectableDate : todayKey()}
-          title={
-            pickingFor === 'from' ? 'From date'
-              : pickingFor === 'to' ? 'To date'
-                : 'Select Date'
-          }
+          value={pickingFor === 'from' ? rangeFrom : rangeTo}
+          maxDate={todayKey()}
+          title={pickingFor === 'from' ? 'From Date' : 'To Date'}
           onSelect={onPickDate}
           onClose={() => setIsCalendarOpen(false)}
         />

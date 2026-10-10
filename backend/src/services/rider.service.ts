@@ -16,9 +16,121 @@ import {
   formatDistance,
   getJobById,
   HOLD_MAX_MINUTES,
+  OPEN_JOB_SQL,
+  SLOT_JOINS_SQL,
+  SLOT_END_SQL,
+  SLOT_CURRENT_SQL,
+  BUSINESS_NOW_SQL,
+  slotParams,
 } from './dispatch.service';
 import { doorStateForJob, doorHandoverBlockReason } from './riderDoorAcceptance.service';
-import { undispatchedPieces } from './partialDispatch';
+import { undispatchedPieces, ensurePartialDispatchSchema } from './partialDispatch';
+import { config } from '../config/env';
+
+/*
+ * ===================================================================
+ * PENDING-ITEM BATCHES — what THIS delivery carries
+ * ===================================================================
+ *
+ * When the Sorter sends an order in batches (Send Ready Items, then Send
+ * Remaining Items one or more times), each batch is its own DELIVERY job
+ * (`dispatch_round`) under the same order number, and the Sorter records the
+ * quantities each batch carried (`dispatch_batch_items`). A rider's card for
+ * that job shows those quantities — never the whole order's — and the order
+ * number and the order's own total are kept beside them.
+ *
+ * Only selected once the partial-dispatch schema exists, so an older
+ * database simply shows every job as it always did.
+ */
+function batchColumnsSql(ready: boolean): string {
+  if (!ready) {
+    return `1 AS dispatch_round, 0 AS batch_quantity, 0 AS batch_item_count, 0 AS ordered_quantity`;
+  }
+  return `rj.dispatch_round AS dispatch_round,
+            (SELECT COALESCE(SUM(bi.quantity), 0) FROM dispatch_batch_items bi
+              WHERE bi.order_id = rj.order_id AND bi.dispatch_round = rj.dispatch_round) AS batch_quantity,
+            (SELECT COUNT(*) FROM dispatch_batch_items bi
+              WHERE bi.order_id = rj.order_id AND bi.dispatch_round = rj.dispatch_round
+                AND bi.quantity > 0) AS batch_item_count,
+            (SELECT COALESCE(SUM(COALESCE(oi.original_quantity, oi.quantity)), 0) FROM order_items oi
+              WHERE oi.order_id = rj.order_id) AS ordered_quantity`;
+}
+
+/**
+ * The batch fields of a job payload.
+ *
+ * A DELIVERY is a batch when it is a later round, or when its first round
+ * carried less than the whole order. A delivery of the whole order at once —
+ * and every pickup — is not, and reads exactly as before.
+ */
+function batchPayload(r: any) {
+  const round = Number(r.dispatch_round || 1);
+  const quantity = Number(r.batch_quantity || 0);
+  const lines = Number(r.batch_item_count || 0);
+  const isBatch =
+    r.job_type === 'DELIVERY' && lines > 0 && (round > 1 || quantity < Number(r.ordered_quantity || 0));
+  return {
+    dispatch_round: round,
+    is_batch: isBatch,
+    /** Pieces in THIS batch only. Null when the job is not a batch. */
+    batch_quantity: isBatch ? quantity : null,
+    /** Item lines in THIS batch only. Null when the job is not a batch. */
+    batch_item_count: isBatch ? lines : null,
+  };
+}
+
+type BatchItem = { order_item_id: string; item_name: string; quantity: number };
+
+/**
+ * THE ITEMS EACH BATCH DISPATCHED, attached to every batch job in a list, so
+ * a rider's card can show what THIS batch carries line by line. One query for
+ * the whole list. A job that is not a batch gets an empty list, and a read
+ * failure leaves the cards as they were rather than failing the list.
+ */
+async function attachBatchItems<T extends { order_id: string; dispatch_round: number; is_batch: boolean }>(
+  jobs: T[]
+): Promise<Array<T & { batch_items: BatchItem[] }>> {
+  const batches = jobs.filter((j) => j.is_batch);
+  const byKey = new Map<string, BatchItem[]>();
+  if (batches.length > 0) {
+    try {
+      const pairs = batches.map(() => '(?, ?)').join(', ');
+      const params = batches.flatMap((j) => [j.order_id, j.dispatch_round]);
+      const rows = await query<any>(
+        `SELECT order_id, dispatch_round, order_item_id, item_name, quantity
+           FROM dispatch_batch_items
+          WHERE quantity > 0 AND (order_id, dispatch_round) IN (${pairs})
+          ORDER BY order_item_id ASC`,
+        params
+      );
+      for (const b of rows.rows) {
+        const key = `${b.order_id}:${Number(b.dispatch_round)}`;
+        const list = byKey.get(key) || [];
+        list.push({
+          order_item_id: String(b.order_item_id),
+          item_name: b.item_name,
+          quantity: Number(b.quantity || 0),
+        });
+        byKey.set(key, list);
+      }
+    } catch (error) {
+      logger.warn(
+        `[Rider] batch items unavailable: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+  return jobs.map((j) => ({
+    ...j,
+    batch_items: j.is_batch ? byKey.get(`${j.order_id}:${j.dispatch_round}`) || [] : [],
+  }));
+}
+
+/** Straight-line metres, the same flat-earth sum dispatch ranks riders by. */
+function metresBetween(aLat: number, aLng: number, bLat: number, bLng: number): number {
+  const y = (bLat - aLat) * 111320;
+  const x = (bLng - aLng) * 111320 * Math.cos((aLat * Math.PI) / 180);
+  return Math.round(Math.sqrt(x * x + y * y));
+}
 
 /**
  * THE ORDER'S SCHEDULE, BOTH LEGS, as the rider is shown it.
@@ -308,17 +420,37 @@ async function listOffers(riderId: string): Promise<any[]> {
   await redispatchStaleJobs();
 
   /*
-   * THE COUNTDOWN IS COMPUTED BY THE DATABASE, as a number of seconds.
+   * EVERY OPEN REQUEST, TO EVERY ELIGIBLE RIDER.
    *
-   * Handing the app the expires_at DATETIME made it depend on two timezone
-   * conversions agreeing: mysql2 reading the column in the server process's
-   * zone, then the phone parsing the result against its own clock. A plain
-   * duration cannot be misread by either.
+   * An eligible rider is one on duty (online): the app only asks while the
+   * rider is online, and an offline rider is shown "Go online". Each pickup
+   * or dispatch nobody has accepted yet is listed while its time slot is
+   * current (see SLOT_CURRENT_SQL in dispatch.service) and drops off once the
+   * slot has passed; a Manager rescheduling it to a later slot brings it
+   * back. A request this rider passed on stays hidden from them only.
+   *
+   * The first rider to accept takes it (`acceptJob`); it then leaves every
+   * other rider's list on their next refresh.
+   */
+  const me = await query<any>(
+    `SELECT is_online, last_latitude, last_longitude FROM rider_profiles WHERE user_id = ?`,
+    [riderId]
+  );
+  const profile = me.rows[0];
+  if (!profile || !(profile.is_online === true || Number(profile.is_online) === 1)) return [];
+  const myLat = toNum(profile.last_latitude);
+  const myLng = toNum(profile.last_longitude);
+
+  const batchReady = await ensurePartialDispatchSchema();
+
+  /*
+   * THE TIME LEFT IS COMPUTED BY THE DATABASE, as a number of seconds until
+   * the slot ends, in business time — never a timestamp the phone would have
+   * to read against its own clock.
    */
   const result = await query<any>(
-    `SELECT rjo.id AS offer_id, rjo.distance_m, rjo.offered_at,
-            GREATEST(TIMESTAMPDIFF(SECOND, NOW(), rjo.expires_at), 0) AS expires_in_seconds,
-            rj.id AS job_id, rj.job_type, rj.status AS job_status,
+    `SELECT rjo.id AS offer_id, rjo.offered_at,
+            rj.id AS job_id, rj.job_type, rj.status AS job_status, rj.created_at AS job_created_at,
             COALESCE(o.total_weight_kg, 0) AS total_weight_kg,
             rj.address_text, rj.contact_name, rj.latitude, rj.longitude,
             rj.origin_address, rj.origin_latitude, rj.origin_longitude,
@@ -333,19 +465,47 @@ async function listOffers(riderId: string): Promise<any[]> {
             -- to take a job needs to know when it is due, not only how far
             -- away it is.
             ${ORDER_SCHEDULE_SQL},
-            (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
-       FROM rider_job_offers rjo
-       JOIN rider_jobs rj ON rj.id = rjo.job_id
-       JOIN orders o      ON o.id = rj.order_id
-      WHERE rjo.rider_id = ?
-        AND rjo.status = 'OFFERED'
-        AND rj.status = 'OFFERED'
-      ORDER BY rjo.distance_m ASC`,
-    [riderId]
+            (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
+            (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity,
+            ${batchColumnsSql(batchReady)},
+            CASE WHEN ${SLOT_END_SQL} IS NULL OR ${SLOT_END_SQL} < ${BUSINESS_NOW_SQL} THEN NULL
+                 ELSE TIMESTAMPDIFF(SECOND, ${BUSINESS_NOW_SQL}, ${SLOT_END_SQL}) END AS slot_ends_in_seconds
+       FROM rider_jobs rj
+       JOIN orders o ON o.id = rj.order_id
+       ${SLOT_JOINS_SQL}
+       LEFT JOIN rider_job_offers rjo ON rjo.job_id = rj.id AND rjo.rider_id = ?
+      WHERE ${OPEN_JOB_SQL}
+        AND (rjo.id IS NULL OR rjo.status <> 'DECLINED')
+        AND ${SLOT_CURRENT_SQL}
+      ORDER BY (${SLOT_END_SQL} IS NULL) ASC, ${SLOT_END_SQL} ASC, rj.created_at ASC`,
+    [
+      // slot_ends_in_seconds: business "now", twice
+      config.BUSINESS_TZ_OFFSET,
+      config.BUSINESS_TZ_OFFSET,
+      // this rider's own offer row
+      riderId,
+      // SLOT_CURRENT_SQL
+      ...slotParams(),
+    ]
   );
 
-  return result.rows.map((r) => ({
-    offer_id: String(r.offer_id),
+  const offers = result.rows.map((r) => {
+    // Distance from the rider to where the job starts: the facility for a
+    // dispatch, the door for a pickup. Unknown when either point is missing.
+    const fromLat = r.job_type === 'DELIVERY' && r.origin_latitude !== null ? toNum(r.origin_latitude) : toNum(r.latitude);
+    const fromLng = r.job_type === 'DELIVERY' && r.origin_longitude !== null ? toNum(r.origin_longitude) : toNum(r.longitude);
+    const distance =
+      myLat !== null && myLng !== null && fromLat !== null && fromLng !== null
+        ? metresBetween(myLat, myLng, fromLat, fromLng)
+        : null;
+    const slotSeconds =
+      r.slot_ends_in_seconds === null || r.slot_ends_in_seconds === undefined
+        ? null
+        : Math.max(0, Number(r.slot_ends_in_seconds));
+    return {
+    // One stable id per request, whether or not this rider had an offer row,
+    // so the phone announces a request once and keys its card steadily.
+    offer_id: `job-${r.job_id}`,
     job_id: String(r.job_id),
     order_id: String(r.order_id),
     order_number: r.order_number,
@@ -357,8 +517,8 @@ async function listOffers(riderId: string): Promise<any[]> {
     origin_address: r.origin_address || null,
     origin_latitude: toNum(r.origin_latitude),
     origin_longitude: toNum(r.origin_longitude),
-    distance_m: Number(r.distance_m || 0),
-    distance_label: formatDistance(Number(r.distance_m || 0)),
+    distance_m: distance ?? 0,
+    distance_label: distance === null ? 'Distance not known' : formatDistance(distance),
     /*
      * Compared as a NUMBER, not tested for truthiness. MySQL returns a
      * boolean expression as 1/0, and mysql2 hands those over as numbers —
@@ -367,6 +527,9 @@ async function listOffers(riderId: string): Promise<any[]> {
      */
     has_business: Number(r.has_business) === 1,
     item_count: Number(r.item_count || 0),
+    /** The whole order's pieces — kept beside a batch's own quantity. */
+    total_quantity: Number(r.total_quantity || 0),
+    ...batchPayload(r),
     /*
      * The order's weight, shown as INFORMATION.
      *
@@ -385,9 +548,22 @@ async function listOffers(riderId: string): Promise<any[]> {
     delivery_date: r.delivery_date || null,
     delivery_time_start: r.delivery_time_start || null,
     delivery_time_end: r.delivery_time_end || null,
-    offered_at: r.offered_at,
-    expires_in_seconds: Number(r.expires_in_seconds || 0),
-  }));
+    offered_at: r.offered_at || r.job_created_at,
+    /**
+     * Seconds until the request's time slot ends, or null when it has no
+     * slot. The request is open to accept for that long.
+     */
+    slot_ends_in_seconds: slotSeconds,
+    /*
+     * For app versions that still count this down: the same time left, or a
+     * day when there is no slot, so their Accept button is never greyed out
+     * while the request is still open.
+     */
+    expires_in_seconds: slotSeconds ?? 86400,
+  };
+  });
+  // Each batch dispatch carries its own items and quantities.
+  return attachBatchItems(offers);
 }
 
 /**
@@ -399,6 +575,7 @@ async function listOffers(riderId: string): Promise<any[]> {
  * out a customer's phone number.
  */
 async function listJobs(riderId: string, scope: 'active' | 'completed' = 'active'): Promise<any[]> {
+  const batchReady = await ensurePartialDispatchSchema();
   const statusFilter =
     scope === 'active'
       ? `rj.status IN ('ASSIGNED','EN_ROUTE','ARRIVED')`
@@ -411,7 +588,8 @@ async function listJobs(riderId: string, scope: 'active' | 'completed' = 'active
             -- The pickup AND the delivery; see ORDER_SCHEDULE_SQL.
             ${ORDER_SCHEDULE_SQL},
             (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
-            (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity
+            (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity,
+            ${batchColumnsSql(batchReady)}
        FROM rider_jobs rj
        JOIN orders o ON o.id = rj.order_id
       WHERE rj.rider_id = ? AND ${statusFilter}
@@ -419,7 +597,7 @@ async function listJobs(riderId: string, scope: 'active' | 'completed' = 'active
     [riderId]
   );
 
-  return result.rows.map((r) => toJobPayload(r, scope === 'active'));
+  return attachBatchItems(result.rows.map((r) => toJobPayload(r, scope === 'active')));
 }
 
 function toJobPayload(r: any, includeContact: boolean) {
@@ -490,6 +668,8 @@ function toJobPayload(r: any, includeContact: boolean) {
     weight_kg: Number(r.total_weight_kg || 0),
     item_count: Number(r.item_count || 0),
     total_quantity: Number(r.total_quantity || 0),
+    // This delivery's own batch, when the order was sent in batches.
+    ...batchPayload(r),
     assigned_at: r.assigned_at,
     en_route_at: r.en_route_at,
     arrived_at: r.arrived_at,
@@ -501,12 +681,14 @@ function toJobPayload(r: any, includeContact: boolean) {
 
 /** One job in full, for the rider working it. */
 async function getJobDetail(riderId: string, jobId: string): Promise<any> {
+  const batchReady = await ensurePartialDispatchSchema();
   const result = await query<any>(
     `SELECT rj.*, o.order_number, o.business_user_id,
             -- The pickup AND the delivery; see ORDER_SCHEDULE_SQL.
             ${ORDER_SCHEDULE_SQL},
             (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
-            (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity
+            (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity,
+            ${batchColumnsSql(batchReady)}
        FROM rider_jobs rj
        JOIN orders o ON o.id = rj.order_id
       WHERE rj.id = ? AND rj.rider_id = ?`,
@@ -528,8 +710,11 @@ async function getJobDetail(riderId: string, jobId: string): Promise<any> {
    */
   const door = await doorStateForJob(String(row.id));
 
+  // The lines THIS batch dispatched, with this batch's quantities only.
+  const [withBatch] = await attachBatchItems([toJobPayload(row, true)]);
+
   return {
-    ...toJobPayload(row, true),
+    ...withBatch,
     // Pieces only. No unit price, no line amount, no order total.
     items: items.rows.map((i) => ({
       // The line's id, so the checking sheet can name which line it counted.
@@ -1031,13 +1216,15 @@ async function dropAtFacility(
 
 /** Jobs this rider has parked until they have room. */
 async function listHeldJobs(riderId: string): Promise<any[]> {
+  const batchReady = await ensurePartialDispatchSchema();
   const result = await query<any>(
     `SELECT rj.*, o.order_number, o.business_user_id,
             -- The pickup AND the delivery; see ORDER_SCHEDULE_SQL.
             ${ORDER_SCHEDULE_SQL},
             TIMESTAMPDIFF(MINUTE, rj.held_at, NOW()) AS held_minutes,
             (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
-            (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity
+            (SELECT COALESCE(SUM(oi.quantity),0) FROM order_items oi WHERE oi.order_id = o.id) AS total_quantity,
+            ${batchColumnsSql(batchReady)}
        FROM rider_jobs rj
        JOIN orders o ON o.id = rj.order_id
       WHERE rj.rider_id = ? AND rj.status = 'HELD'
@@ -1045,15 +1232,17 @@ async function listHeldJobs(riderId: string): Promise<any[]> {
     [riderId]
   );
 
-  return result.rows.map((r) => ({
-    ...toJobPayload(r, true),
-    held_minutes: Number(r.held_minutes || 0),
-    /*
-     * How long before the system takes it back. Shown so a rider knows the
-     * hold is not indefinite, rather than finding out when the card vanishes.
-     */
-    reclaim_in_minutes: Math.max(0, HOLD_MAX_MINUTES - Number(r.held_minutes || 0)),
-  }));
+  return attachBatchItems(
+    result.rows.map((r) => ({
+      ...toJobPayload(r, true),
+      held_minutes: Number(r.held_minutes || 0),
+      /*
+       * How long before the system takes it back. Shown so a rider knows the
+       * hold is not indefinite, rather than finding out when the card vanishes.
+       */
+      reclaim_in_minutes: Math.max(0, HOLD_MAX_MINUTES - Number(r.held_minutes || 0)),
+    }))
+  );
 }
 
 /**

@@ -257,6 +257,28 @@ export default function SorterDashboardScreen({ navigation }: any) {
           <Ionicons name="chevron-forward" size={24} color={COLORS.Primary} />
         </TouchableOpacity>
 
+        {/* LINEN PENDING REPORT. One partly-dispatched order, dispatch by
+            dispatch, with what is still pending — as a PDF. Same shape as
+            the buttons above; none of them changed. */}
+        <TouchableOpacity
+          style={[styles.actionButton, styles.actionSecondary]}
+          onPress={() => navigation.navigate('SorterLinenPendingScreen')}
+          activeOpacity={0.85}
+          accessibilityRole="button"
+          accessibilityLabel="Linen Pending Report"
+        >
+          <View style={[styles.actionIcon, styles.actionIconSecondary]}>
+            <Ionicons name="hourglass-outline" size={26} color={COLORS.Primary} />
+          </View>
+          <View style={styles.actionTextBlock}>
+            <Text style={styles.actionTitleSecondary}>Linen Pending Report</Text>
+            <Text style={styles.actionCaptionSecondary}>
+              What each dispatch sent and what is still pending, as a PDF
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={24} color={COLORS.Primary} />
+        </TouchableOpacity>
+
         {error ? (
           <View style={styles.errorBlock}>
             <Text style={styles.errorText}>{error}</Text>

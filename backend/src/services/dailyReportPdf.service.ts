@@ -10,21 +10,23 @@ import { DailyReport, DailyReportRow } from './dailyReport.service';
  * the rows are, exactly once, and this renders them — so what the screen
  * counts and what the PDF prints cannot be two different days' work.
  *
- * SIX COLUMNS, IN THE ORDER THEY WERE ASKED FOR:
+ * NINE COLUMNS:
  *
- *   Date | Establishment Name | Basic Amount | CGST | SGST | Total
+ *   Date | Establishment Name | Basic Amount | Discount | Taxable |
+ *   CGST | SGST | Round Off | Total
  *
- * A4 PORTRAIT, unlike the Registered User sheet's landscape: five columns, of
- * which three are short money figures, fit a portrait page comfortably, and a
- * daily report is the one in this section most likely to be printed and put
- * on a desk. Everything else — the mark, the heading block, the zebra table,
+ * The money columns are the invoice's own figures (see dailyReport.service),
+ * so the document reconciles with the invoices for the same orders.
+ *
+ * A4 LANDSCAPE: with seven money columns a portrait page would have to cut
+ * large amounts short. Everything else — the mark, the heading block, the zebra table,
  * the measured truncation, the repeated head on a continued page — is the
  * same as its neighbours, so a reader opening two of these documents does not
  * have to learn a second layout.
  */
 
 const MARGIN = 32;
-const PAGE = { size: 'A4' as const, layout: 'portrait' as const };
+const PAGE = { size: 'A4' as const, layout: 'landscape' as const };
 
 interface Column {
   head: string;
@@ -36,13 +38,17 @@ interface Column {
 }
 
 const COLUMNS: Column[] = [
-  { head: 'Date', width: 74, align: 'left', value: (r) => dmy(r.date) },
+  { head: 'Date', width: 60, align: 'left', value: (r) => dmy(r.date) },
   // The widest share by far: an establishment name is the only free text here
   // and the only column a reader scans down.
-  { head: 'Establishment Name', width: 168, align: 'left', value: (r) => r.establishment_name },
-  { head: 'Basic Amount', width: 86, align: 'right', value: (r) => inr(r.basic_amount) },
-  { head: 'CGST', width: 72, align: 'right', value: (r) => inr(r.cgst) },
-  { head: 'SGST', width: 72, align: 'right', value: (r) => inr(r.sgst) },
+  { head: 'Establishment Name', width: 128, align: 'left', value: (r) => r.establishment_name },
+  // The invoice's own figures — see the note in dailyReport.service.
+  { head: 'Basic Amount', width: 70, align: 'right', value: (r) => inr(r.basic_amount) },
+  { head: 'Discount', width: 58, align: 'right', value: (r) => inr(r.discount) },
+  { head: 'Taxable', width: 70, align: 'right', value: (r) => inr(r.taxable_amount) },
+  { head: 'CGST', width: 58, align: 'right', value: (r) => inr(r.cgst) },
+  { head: 'SGST', width: 58, align: 'right', value: (r) => inr(r.sgst) },
+  { head: 'Round Off', width: 50, align: 'right', value: (r) => inr(r.round_off) },
   /*
    * Basic + CGST + SGST, added by the service from the printed parts so the
    * row adds up to what is in the three cells to its left. Given the most
@@ -202,8 +208,11 @@ export function buildDailyReportPdf(report: DailyReport): Promise<Buffer> {
       '',
       `Total — ${report.totals.order_count} order${report.totals.order_count === 1 ? '' : 's'}`,
       inr(report.totals.basic_amount),
+      inr(report.totals.discount),
+      inr(report.totals.taxable_amount),
       inr(report.totals.cgst),
       inr(report.totals.sgst),
+      inr(report.totals.round_off),
       inr(report.totals.total),
     ];
     cols.forEach((col, index) => {

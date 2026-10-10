@@ -176,6 +176,14 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
                   <Text style={[sa.cardLine, { fontWeight: '700' }]}>{money(report.totals.basic_amount)}</Text>
                 </View>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={sa.cardMeta}>Discount</Text>
+                  <Text style={[sa.cardMeta, { fontWeight: '600', color: COLORS.TextPrimary }]}>{money(report.totals.discount ?? 0)}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={sa.cardMeta}>Taxable Amount</Text>
+                  <Text style={[sa.cardMeta, { fontWeight: '600', color: COLORS.TextPrimary }]}>{money(report.totals.taxable_amount ?? report.totals.basic_amount)}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                   <Text style={sa.cardMeta}>CGST</Text>
                   <Text style={[sa.cardMeta, { fontWeight: '600', color: COLORS.TextPrimary }]}>{money(report.totals.cgst)}</Text>
                 </View>
@@ -189,9 +197,18 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
                     <Text style={[sa.cardMeta, { fontWeight: '600', color: COLORS.TextPrimary }]}>{money(report.totals.igst)}</Text>
                   </View>
                 ) : null}
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={sa.cardMeta}>Round Off</Text>
+                  <Text style={[sa.cardMeta, { fontWeight: '600', color: COLORS.TextPrimary }]}>{money(report.totals.round_off ?? 0)}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={[sa.cardLine, { fontWeight: '700' }]}>Total (as billed)</Text>
+                  <Text style={[sa.cardLine, { fontWeight: '700' }]}>{money(report.totals.total ?? 0)}</Text>
+                </View>
               </View>
               <Text style={[sa.cardMeta, { marginTop: SPACING.xs }]}>
-                Tax shown at {report.gst_rate}% on the basic amount.
+                Figures as on the invoices: discount taken off before GST at {report.gst_rate}%,
+                total rounded as the invoice rounds it. Orders not invoiced yet have no discount.
               </Text>
             </View>
 
@@ -231,10 +248,19 @@ export default function SuperAdminDailyReportScreen({ navigation }: any) {
                     {row.establishment_name}
                   </Text>
                   <Text style={sa.cardMeta}>{row.date}</Text>
-                  <Text style={sa.cardLine}>Basic {money(row.basic_amount)}</Text>
+                  <Text style={sa.cardLine}>
+                    Basic {money(row.basic_amount)}
+                    {(row.discount ?? 0) > 0 ? ` · Discount ${money(row.discount ?? 0)}` : ''}
+                    {' · '}Taxable {money(row.taxable_amount ?? row.basic_amount)}
+                  </Text>
                   <Text style={sa.cardMeta}>
                     CGST {money(row.cgst)} · SGST {money(row.sgst)}
                     {row.igst > 0 ? ` · IGST ${money(row.igst)}` : ''}
+                    {(row.round_off ?? 0) !== 0 ? ` · Round off ${money(row.round_off ?? 0)}` : ''}
+                  </Text>
+                  <Text style={[sa.cardLine, { fontWeight: '700' }]}>
+                    Total {money(row.total ?? 0)}
+                    {row.invoice_number ? `  ·  ${row.invoice_number}` : '  ·  not invoiced yet'}
                   </Text>
                 </View>
               ))

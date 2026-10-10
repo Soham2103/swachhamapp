@@ -714,6 +714,80 @@ export async function hotelMonthlyKg(
 }
 
 /**
+ * The day key, in the business's own timezone — `MONTH_SELECT` with the day
+ * instead of the month, so a day's figures add up to its month's exactly.
+ */
+const DAY_SELECT = `
+  SELECT DATE_FORMAT(CONVERT_TZ(o.created_at, '+00:00', ?), '%Y-%m-%d') AS day_key,
+         o.id AS order_id,
+         bu.business_id AS business_id,
+         COALESCE(o.total_weight_kg, 0) AS order_kg`;
+
+const SHORT_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/** Every day of the window as a column, gap-free: '2026-10-01' -> '01 Oct'. */
+function dayColumns(from: string, to: string): PivotAxis[] {
+  const out: PivotAxis[] = [];
+  const end = Date.parse(`${to}T00:00:00Z`);
+  // Capped: a window longer than a leap year is a mistake, not a report.
+  for (let t = Date.parse(`${from}T00:00:00Z`); t <= end && out.length < 366; t += 86400000) {
+    const iso = new Date(t).toISOString().slice(0, 10);
+    const [, m, d] = iso.split('-');
+    out.push({ key: iso, label: `${d} ${SHORT_MONTHS[Number(m) - 1]}` });
+  }
+  return out;
+}
+
+/**
+ * HOTELWISE PER DAY REPORT. Rows are establishments, columns days.
+ *
+ * The same order weight, the same countable orders and the same filters as
+ * `hotelMonthlyKg` — only cut by day instead of by month — so each hotel's
+ * days add up to its month on the monthly report. Counted once per order;
+ * `order_items` is not joined, for the reason given there.
+ */
+export async function hotelDailyKg(
+  windowInput: ReportWindow = {},
+  scope: KgScope = {}
+): Promise<PivotReport> {
+  const { from, to } = resolveWindow(windowInput);
+  const tz = config.BUSINESS_TZ_OFFSET;
+  const narrow = scopeFor(scope);
+
+  const result = await query<{
+    business_id: string; name: string; day_key: string; total_kg: string;
+  }>(
+    `SELECT o_day.business_id,
+            COALESCE(NULLIF(b.establishment_name, ''), b.name) AS name,
+            o_day.day_key,
+            COALESCE(SUM(o_day.order_kg), 0) AS total_kg
+       FROM (${DAY_SELECT} ${COUNTABLE_ORDERS}${narrow.sql}) AS o_day
+       JOIN businesses b ON b.id = o_day.business_id
+      GROUP BY o_day.business_id, name, o_day.day_key
+      ORDER BY name ASC, o_day.day_key ASC`,
+    [tz, tz, from, to, ...narrow.values]
+  );
+
+  const hotels = new Map<string, string>();
+  for (const row of result.rows) hotels.set(String(row.business_id), row.name);
+
+  return pivot(
+    result.rows.map((row) => ({
+      row: String(row.business_id),
+      column: row.day_key,
+      total_kg: kg(row.total_kg),
+    })),
+    [...hotels.entries()].map(([key, name]) => ({ key, label: name })).sort(byLabel),
+    dayColumns(from, to),
+    from,
+    to
+  );
+}
+
+/**
  * REPORT 2 — Item-wise monthly KG. Rows are items, columns months.
  *
  * LINE WEIGHT. The join to `order_items` is the point of the report and is

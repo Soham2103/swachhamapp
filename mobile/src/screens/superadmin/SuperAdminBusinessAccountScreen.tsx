@@ -151,6 +151,11 @@ export async function runPdfFileAction(
      * the wrong app.
      */
     mimeType?: string;
+    /**
+     * Where the Save folder picker opens (Android). Optional: every existing
+     * caller passes nothing and keeps the picker exactly as it was.
+     */
+    saveInitialDirectory?: string | null;
   }
 ): Promise<void> {
   const { uri, fileName } = file;
@@ -226,7 +231,9 @@ export async function runPdfFileAction(
     await share();
     return;
   }
-  const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
+  const perm = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync(
+    opts.saveInitialDirectory ?? null
+  );
   if (!perm.granted) {
     Alert.alert('Not saved', 'Storage permission was declined.');
     return;

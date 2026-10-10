@@ -49,6 +49,10 @@ import { sendSuccess } from '../utils/response';
 import { buildGatePass, gatePassFileName } from '../services/gatePass.service';
 import { buildGatePassPdf } from '../services/gatePassExport.service';
 import { reportableBusinesses } from '../services/kgReport.service';
+import {
+  buildLinenPendingReport,
+  listPartiallyCompletedOrders,
+} from '../services/linenPendingReport.service';
 import { authenticate, authorize, AuthenticatedRequest } from '../middleware/auth';
 import { AppError } from '../utils/appError';
 import { logger } from '../utils/logger';
@@ -98,7 +102,9 @@ router.get('/orders', async (req: Request, res: Response, next: NextFunction) =>
     const from = typeof req.query.from === 'string' && req.query.from ? req.query.from : undefined;
     const to = typeof req.query.to === 'string' && req.query.to ? req.query.to : undefined;
     const limit = req.query.limit ? Number(req.query.limit) : undefined;
-    const result = await listOrders(stage, { date, from, to, today, limit });
+    // ?all_statuses=1 — Previous Requests: every order in the range.
+    const allStatuses = req.query.all_statuses === '1' || req.query.all_statuses === 'true';
+    const result = await listOrders(stage, { date, from, to, today, limit, allStatuses });
     sendSuccess(res, result, 'Sorter orders fetched successfully');
   } catch (error) {
     next(error);
@@ -988,6 +994,33 @@ router.get('/gate-pass', async (req: Request, res: Response, next: NextFunction)
       pass,
       `${pass.rows.length} item(s) for ${pass.establishment_name} on ${pass.date_label}.`
     );
+  } catch (error) {
+    next(error);
+  }
+});
+
+/* ===================================================================
+ * LINEN PENDING REPORT — read-only
+ *
+ *   GET /api/sorter/linen-pending/orders?businessId=   the establishment's
+ *                                                       Partially Completed orders
+ *   GET /api/sorter/linen-pending?businessId=&orderId=  one order, dispatch by dispatch
+ *
+ * The establishment list is the Gate Pass's own (/gate-pass/businesses).
+ * =================================================================== */
+router.get('/linen-pending/orders', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const orders = await listPartiallyCompletedOrders(req.query.businessId);
+    sendSuccess(res, orders, `${orders.length} partially completed order(s)`);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/linen-pending', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildLinenPendingReport(req.query.businessId, req.query.orderId);
+    sendSuccess(res, report, `Linen pending report for ${report.order_number}`);
   } catch (error) {
     next(error);
   }

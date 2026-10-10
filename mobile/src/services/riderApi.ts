@@ -46,6 +46,13 @@ export interface RiderProfile {
   cancelled_jobs: number;
 }
 
+/** One item line of a pending-item batch: what was dispatched in that batch. */
+export interface BatchItem {
+  order_item_id: string;
+  item_name: string;
+  quantity: number;
+}
+
 /** A job waiting for this rider to accept or decline, with its countdown. */
 export interface JobOffer {
   offer_id: string;
@@ -72,6 +79,21 @@ export interface JobOffer {
    */
   has_business: boolean;
   item_count: number;
+  /** The whole order's pieces. Optional: older servers do not send it. */
+  total_quantity?: number;
+  /**
+   * PENDING-ITEM BATCHES. When the Sorter sends an order in batches, each
+   * batch is its own dispatch under the same order number. `is_batch` is true
+   * for such a dispatch, and `batch_quantity` / `batch_item_count` are the
+   * pieces and lines in THIS batch only (null otherwise). `total_quantity`
+   * stays the whole order's. Optional: older servers do not send them.
+   */
+  dispatch_round?: number;
+  is_batch?: boolean;
+  batch_quantity?: number | null;
+  batch_item_count?: number | null;
+  /** The items and quantities dispatched in THIS batch. Empty unless `is_batch`. */
+  batch_items?: BatchItem[];
   /**
    * The order's weight, shown as INFORMATION only.
    *
@@ -91,6 +113,12 @@ export interface JobOffer {
   delivery_time_start: string | null;
   delivery_time_end: string | null;
   offered_at: string;
+  /**
+   * Seconds until the request's time slot ends, as the SERVER counted them,
+   * or null when it has no slot. The request can be accepted until then.
+   * Undefined from an older server, which only sends `expires_in_seconds`.
+   */
+  slot_ends_in_seconds?: number | null;
   /**
    * Seconds left on the offer, as the SERVER counted them.
    *
@@ -169,6 +197,19 @@ export interface RiderJob {
   weight_kg: number;
   item_count: number;
   total_quantity: number;
+  /**
+   * PENDING-ITEM BATCHES. When the Sorter sends an order in batches, each
+   * batch is its own dispatch under the same order number. `is_batch` is true
+   * for such a dispatch, and `batch_quantity` / `batch_item_count` are the
+   * pieces and lines in THIS batch only (null otherwise). `total_quantity`
+   * stays the whole order's. Optional: older servers do not send them.
+   */
+  dispatch_round?: number;
+  is_batch?: boolean;
+  batch_quantity?: number | null;
+  batch_item_count?: number | null;
+  /** The items and quantities dispatched in THIS batch. Empty unless `is_batch`. */
+  batch_items?: BatchItem[];
   assigned_at: string | null;
   en_route_at: string | null;
   arrived_at: string | null;

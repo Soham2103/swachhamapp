@@ -329,6 +329,13 @@ export interface SorterOrderDetail extends SorterOrderSummary {
    * Send Remaining Items, never a second Send Ready Items.
    */
   has_remaining_items?: boolean;
+  /**
+   * True once pending items of this order were sent in a later batch.
+   * Enables the Dispatched Gate Pass. Absent from older servers.
+   */
+  pending_items_sent?: boolean;
+  /** When the latest dispatch of this order left the Sorter, or null. */
+  last_dispatched_at?: string | null;
 }
 
 /** What comes back after saving a defective quantity. Pieces, no money. */
@@ -471,6 +478,8 @@ export const sorterApi = {
       to?: string;
       today?: boolean;
       limit?: number;
+      /** Every status, not only the Sorter's stages (Previous Requests). */
+      allStatuses?: boolean;
     } = {}
   ): Promise<ApiResponse<SorterQueue>> => {
     const params: Record<string, string | number> = {};
@@ -484,6 +493,7 @@ export const sorterApi = {
     if (options.from) params.from = options.from;
     if (options.to) params.to = options.to;
     if (options.limit) params.limit = options.limit;
+    if (options.allStatuses) params.all_statuses = '1';
 
     const response = await apiClient.get<ApiResponse<SorterQueue>>('/api/sorter/orders', {
       params: Object.keys(params).length ? params : undefined,
@@ -850,7 +860,58 @@ export const sorterApi = {
     const token = await SecureStore.getItemAsync('swachham_access_token');
     return token ? { Authorization: `Bearer ${token}` } : {};
   },
+
+  // ---- Linen Pending Report (read-only) ----
+
+  /** The establishment's Partially Completed orders — the Order Number filter. */
+  getLinenPendingOrders: async (businessId: string): Promise<LinenPendingOrderOption[]> => {
+    const res = await apiClient.get<ApiResponse<LinenPendingOrderOption[]>>(
+      '/api/sorter/linen-pending/orders',
+      { params: { businessId } }
+    );
+    return res.data.data;
+  },
+
+  /** One order, dispatch by dispatch, for the report. */
+  getLinenPendingReport: async (params: {
+    businessId: string;
+    orderId: string;
+  }): Promise<LinenPendingReport> => {
+    const res = await apiClient.get<ApiResponse<LinenPendingReport>>('/api/sorter/linen-pending', {
+      params: { businessId: params.businessId, orderId: params.orderId },
+    });
+    return res.data.data;
+  },
 };
+
+/** One choice in the Linen Pending Report's Order Number filter. */
+export interface LinenPendingOrderOption {
+  id: string;
+  order_number: string;
+  /** "07 Oct 2026". */
+  order_date: string;
+}
+
+/** The Linen Pending Report for one order. See `linenPendingReport.service`. */
+export interface LinenPendingReport {
+  order_id: string;
+  establishment_name: string;
+  order_number: string;
+  order_date: string;
+  status: string;
+  items: Array<{
+    order_item_id: string;
+    item_name: string;
+    order_quantity: number;
+    /** Oldest first; pending is Order − cumulative dispatched after each. */
+    dispatches: Array<{
+      dispatched_date: string;
+      dispatched_quantity: number;
+      pending_quantity: number;
+    }>;
+    pending_quantity: number;
+  }>;
+}
 
 /** One row of the picker. */
 export interface GatePassBusiness {

@@ -8,6 +8,7 @@ import {
   notifyNearbyRidersOfNewOrder,
   createJobForOrder,
   dispatchJob,
+  reofferAfterReschedule,
 } from './dispatch.service';
 import {
   PickupTime,
@@ -838,6 +839,13 @@ export async function reschedulePickup(
     orderNumber: order.order_number,
     status: String(order.status),
   });
+
+  /*
+   * AN UNACCEPTED PICKUP IS SHOWN TO RIDERS AGAIN for its new time slot (the
+   * rider list reads the slot live), and riders are alerted to it afresh.
+   * A pickup a rider has already accepted stays with that rider.
+   */
+  void reofferAfterReschedule(id);
 
   logger.info(
     `[ManagerApproval] order ${order.order_number} pickup rescheduled by manager ${managerId}`
