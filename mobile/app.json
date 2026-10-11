@@ -23,7 +23,7 @@
         "backgroundColor": "#F8FFF9",
         "foregroundImage": "./assets/swachham-logo.png"
       },
-      "package": "com.swachham.app",
+      "package": "in.co.swachham",
       "googleServicesFile": "./android/app/google-services.json"
     },
     "web": {

@@ -49,11 +49,11 @@ module.exports = ({ config }) => {
     name: 'Swachham Business Demo',
     android: {
       ...config.android,
-      package: 'com.swachham.app.demo',
+      package: 'in.co.swachham.demo',
     },
     ios: {
       ...config.ios,
-      bundleIdentifier: 'com.swachham.app.demo',
+      bundleIdentifier: 'in.co.swachham.demo',
     },
   };
 };

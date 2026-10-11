@@ -11,7 +11,7 @@ apply plugin: "com.facebook.react"
  * receives a notification, with no error anywhere to explain it.
  *
  * NOT APPLIED TO THE DEMO BUILD. The demo takes the application id
- * `com.swachham.app.demo` (see the block below), and the plugin
+ * `in.co.swachham.demo` (see the block below), and the plugin
  * refuses any package it cannot find in google-services.json — so applying
  * it unconditionally would break the demo APK for a Firebase project the
  * demo has no use for. A demo build talks to no server at all; there is
@@ -118,7 +118,16 @@ android {
 
     namespace 'com.anonymous.swachham'
     defaultConfig {
-        applicationId 'com.swachham.app'
+        /*
+         * THE GOOGLE PLAY PACKAGE NAME: in.co.swachham.
+         * The Play Console app is registered under this id, and an id can
+         * never change once a bundle is uploaded. (It was com.swachham.app
+         * until 11 Oct 2026.) `namespace` above is only the Kotlin package of
+         * the source files and is deliberately left as it is.
+         * google-services.json MUST contain a client for this id, or the
+         * Google Services plugin fails the build.
+         */
+        applicationId 'in.co.swachham'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
