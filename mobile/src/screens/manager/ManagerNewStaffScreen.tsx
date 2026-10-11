@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
 import { sa } from '../superadmin/styles';
 import managerApi from '../../services/managerApi';
+import RiderFormScreen from '../superadmin/RiderFormScreen';
 
 /**
  * New Rider / New Sorter.
@@ -31,7 +32,24 @@ const COPY: Record<Kind, { title: string; noun: string }> = {
   SORTER: { title: 'New Sorter', noun: 'sorter' },
 };
 
-export default function ManagerNewStaffScreen({ navigation, route }: any) {
+export default function ManagerNewStaffScreen(props: any) {
+  /*
+   * A RIDER is registered on the shared rider form — the same one for the
+   * Manager and the Super Admin: license number, vehicle and license photo
+   * included. The sorter keeps the form below.
+   */
+  if (props?.route?.params?.kind !== 'SORTER') {
+    return (
+      <RiderFormScreen
+        navigation={props.navigation}
+        route={{ params: { mode: 'new', asSuperAdmin: props?.route?.params?.asSuperAdmin === true } }}
+      />
+    );
+  }
+  return <StaffForm {...props} />;
+}
+
+function StaffForm({ navigation, route }: any) {
   const kind: Kind = route?.params?.kind === 'SORTER' ? 'SORTER' : 'RIDER';
   const copy = COPY[kind];
   /*

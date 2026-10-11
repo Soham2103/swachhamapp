@@ -13,6 +13,10 @@ import {
   RegistrationType,
 } from './registrationType.service';
 import { parseBillingCycle, BillingCycle as Cycle } from './billingCycle.service';
+import {
+  validateLicenseNumber, validateVehicleId, assertLicenseNotTaken, assertUnattachedPhoto,
+  attachLicenseOnApproval, ensureRiderLicenseSchema,
+} from './riderLicense.service';
 
 /**
  * Creation requests: the Manager proposes, the Super Admin disposes.
@@ -194,6 +198,53 @@ export interface StaffRequestPayload {
   name: string;
   email: string;
   mobile_number: string;
+  /*
+   * RIDER ONLY — the license and vehicle (see riderLicense.service). Required
+   * when a Super Admin raises the request; optional from a Manager.
+   */
+  license_number?: string;
+  /** vehicles.id; null when the rider is not given a vehicle. */
+  vehicle_id?: string | null;
+  /** Kept beside the id so the request shows it without another lookup. */
+  vehicle_registration?: string | null;
+  /** rider_documents.id of the license photo (JPG). */
+  license_document_id?: string | null;
+}
+
+/**
+ * The rider's license details on a request: validated, with the photo checked
+ * to exist and not already belong to a rider. `required` for a Super Admin.
+ */
+async function validateRiderLicenseInput(
+  input: any,
+  required: boolean,
+  excludeRequestId?: string
+): Promise<Partial<StaffRequestPayload>> {
+  const hasAny = [input?.license_number, input?.license_document_id, input?.vehicle_id]
+    .some((v) => v !== undefined && v !== null && String(v).trim() !== '');
+  if (!required && !hasAny) return {};
+
+  const license = validateLicenseNumber(input?.license_number);
+  await assertLicenseNotTaken(license);
+  // Not on another request still waiting for approval, either.
+  const pending = await query<any>(
+    `SELECT id FROM creation_requests
+      WHERE status = 'PENDING' AND request_type = 'RIDER'
+        AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.license_number')) = ?
+        AND (? IS NULL OR id <> ?)`,
+    [license, excludeRequestId ?? null, excludeRequestId ?? null]
+  );
+  if (pending.rows.length > 0) {
+    throw new AppError(`License number ${license} is already on a rider request awaiting approval.`, 409);
+  }
+  const vehicle = await validateVehicleId(input?.vehicle_id);
+  const photo = await assertUnattachedPhoto(input?.license_document_id);
+  return {
+    license_number: license,
+    vehicle_id: vehicle?.id ?? null,
+    vehicle_registration: vehicle?.registration_number ?? null,
+    license_document_id: photo,
+  };
 }
 
 /**
@@ -352,7 +403,9 @@ function toRow(row: any): CreationRequestRow {
 export async function submitRequest(
   managerId: string,
   requestType: unknown,
-  input: any
+  input: any,
+  /** Who is submitting. A Super Admin's rider request must carry the license. */
+  submitterRole?: string
 ): Promise<CreationRequestRow> {
   const type = String(requestType ?? '').trim().toUpperCase() as RequestType;
   if (!REQUEST_TYPES.includes(type)) {
@@ -371,10 +424,19 @@ export async function submitRequest(
     await assertBusinessNotTaken(business);
   } else {
     const staff = validateStaffPayload(input, type === 'RIDER' ? 'Rider' : 'Sorter');
+    await assertStaffNotTaken(staff);
+    /*
+     * A RIDER is registered with the license number, the license photo and
+     * (optionally) a vehicle — the same form and the same checks whether a
+     * Manager or a Super Admin raises it.
+     */
+    if (type === 'RIDER') {
+      Object.assign(staff, await validateRiderLicenseInput(input, true));
+      await assertOwnPhoto(staff.license_document_id, managerId, submitterRole);
+    }
     payload = staff;
     subjectName = staff.name;
     subjectEmail = staff.email;
-    await assertStaffNotTaken(staff);
   }
 
   const inserted = await query(
@@ -671,6 +733,62 @@ export async function updateRequestPayload(
   return getRequestById(id);
 }
 
+/** A Manager may only attach a license photo they uploaded themselves. */
+async function assertOwnPhoto(photoId: string | null | undefined, userId: string, role?: string): Promise<void> {
+  if (!photoId || role === 'SUPER_ADMIN') return;
+  const r = await query<any>(`SELECT uploaded_by FROM rider_documents WHERE id = ?`, [photoId]);
+  if (!r.rows[0] || String(r.rows[0].uploaded_by) !== String(userId)) {
+    throw new AppError('The license photo was not found. Please add it again.', 400);
+  }
+}
+
+/**
+ * Edits a RIDER request that is still PENDING: name, email, mobile, license
+ * number, vehicle and license photo — the whole registration form, revalidated.
+ *
+ * A Manager may edit only their OWN pending requests (another's is a 404); a
+ * Super Admin any pending one. Once approved, the rider is edited on their
+ * profile instead (Super Admin only).
+ */
+export async function updateRiderRequest(
+  editor: { id: string; role: string },
+  id: string,
+  input: any
+): Promise<CreationRequestRow> {
+  const request = await getRequestById(id);
+  if (editor.role !== 'SUPER_ADMIN' && request.requested_by !== editor.id) {
+    throw new AppError('Request not found.', 404);
+  }
+  if (request.request_type !== 'RIDER') throw new AppError('Only rider requests can be edited here.', 400);
+  if (request.status !== 'PENDING') {
+    throw new AppError(
+      `This request has already been ${request.status.toLowerCase()} and cannot be edited. Edit the rider's profile instead.`,
+      409
+    );
+  }
+
+  const staff = validateStaffPayload(input, 'Rider');
+  await assertStaffNotTaken(staff, id);
+  const previousPhoto = request.payload?.license_document_id ? String(request.payload.license_document_id) : null;
+  Object.assign(staff, await validateRiderLicenseInput(input, true, id));
+  if (staff.license_document_id !== previousPhoto) {
+    await assertOwnPhoto(staff.license_document_id, editor.id, editor.role);
+  }
+
+  await query(
+    `UPDATE creation_requests
+        SET payload = CAST(? AS JSON), subject_name = ?, subject_email = ?, updated_at = NOW()
+      WHERE id = ? AND status = 'PENDING'`,
+    [JSON.stringify(staff), staff.name, staff.email, id]
+  );
+  // A replaced photo that no rider owns is no longer referenced by anything.
+  if (previousPhoto && previousPhoto !== staff.license_document_id) {
+    await query(`DELETE FROM rider_documents WHERE id = ? AND user_id IS NULL`, [previousPhoto]);
+  }
+  logger.info(`[CreationRequest] rider request ${id} edited by ${editor.role} ${editor.id}`);
+  return getRequestById(id);
+}
+
 /* ===================================================================
  * APPROVE  (super admin)
  * =================================================================== */
@@ -924,8 +1042,15 @@ async function approveStaff(
   const payload = request.payload as StaffRequestPayload;
   const validated = validateStaffPayload(payload, request.request_type === 'RIDER' ? 'Rider' : 'Sorter');
   await assertStaffNotTaken(validated, request.id);
+  // The license number may have been given to another rider since.
+  if (request.request_type === 'RIDER' && payload.license_number) {
+    await assertLicenseNotTaken(payload.license_number);
+  }
 
   const role = request.request_type; // 'RIDER' | 'SORTER'
+
+  // Created BEFORE the transaction: a CREATE TABLE inside it would commit it.
+  if (role === 'RIDER') await ensureRiderLicenseSchema();
 
   const connection = await getClient();
   try {
@@ -939,6 +1064,11 @@ async function approveStaff(
       [validated.name, validated.email, validated.mobile_number, passwordHash, role, reviewerId]
     );
     const userId = String(insert.insertId);
+
+    // A rider request's license, vehicle and photo become the new rider's.
+    if (role === 'RIDER') {
+      await attachLicenseOnApproval(connection, userId, payload, reviewerId);
+    }
 
     await connection.execute(
       `UPDATE creation_requests

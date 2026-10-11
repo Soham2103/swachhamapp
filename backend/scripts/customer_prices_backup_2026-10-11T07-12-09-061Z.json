@@ -1,0 +1,824 @@
+{
+  "taken_at": "2026-10-11T07:12:09.061Z",
+  "rows": [
+    {
+      "id": "330",
+      "item_id": "1260",
+      "service_id": "1411",
+      "item_name": "Bedsheet single",
+      "customer_price": "119.00"
+    },
+    {
+      "id": "331",
+      "item_id": "1261",
+      "service_id": "1411",
+      "item_name": "Bedshhet double",
+      "customer_price": "179.00"
+    },
+    {
+      "id": "332",
+      "item_id": "1262",
+      "service_id": "1411",
+      "item_name": "Bind Door",
+      "customer_price": "169.00"
+    },
+    {
+      "id": "333",
+      "item_id": "1263",
+      "service_id": "87",
+      "item_name": "Blankets",
+      "customer_price": "152.00"
+    },
+    {
+      "id": "334",
+      "item_id": "1263",
+      "service_id": "1411",
+      "item_name": "Blankets",
+      "customer_price": "77.00"
+    },
+    {
+      "id": "257",
+      "item_id": "1217",
+      "service_id": "87",
+      "item_name": "Blazer",
+      "customer_price": "249.00"
+    },
+    {
+      "id": "258",
+      "item_id": "1217",
+      "service_id": "1411",
+      "item_name": "Blazer",
+      "customer_price": "99.00"
+    },
+    {
+      "id": "279",
+      "item_id": "1232",
+      "service_id": "87",
+      "item_name": "Blazer",
+      "customer_price": "249.00"
+    },
+    {
+      "id": "280",
+      "item_id": "1232",
+      "service_id": "1411",
+      "item_name": "Blazer",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "335",
+      "item_id": "1264",
+      "service_id": "1411",
+      "item_name": "Blind Window",
+      "customer_price": "149.00"
+    },
+    {
+      "id": "281",
+      "item_id": "1233",
+      "service_id": "87",
+      "item_name": "Blouse / Zari",
+      "customer_price": "110.00"
+    },
+    {
+      "id": "282",
+      "item_id": "1233",
+      "service_id": "1411",
+      "item_name": "Blouse / Zari",
+      "customer_price": "45.00"
+    },
+    {
+      "id": "259",
+      "item_id": "1218",
+      "service_id": "87",
+      "item_name": "Cap",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "362",
+      "item_id": "1290",
+      "service_id": "1411",
+      "item_name": "Cap",
+      "customer_price": "59.00"
+    },
+    {
+      "id": "336",
+      "item_id": "1265",
+      "service_id": "1411",
+      "item_name": "Carpet/Galicha large",
+      "customer_price": "249.00"
+    },
+    {
+      "id": "337",
+      "item_id": "1266",
+      "service_id": "1411",
+      "item_name": "Carpet/Galicha small",
+      "customer_price": "169.00"
+    },
+    {
+      "id": "260",
+      "item_id": "1219",
+      "service_id": "87",
+      "item_name": "Coat",
+      "customer_price": "150.00"
+    },
+    {
+      "id": "338",
+      "item_id": "1267",
+      "service_id": "1411",
+      "item_name": "Curtain Linen",
+      "customer_price": "249.00"
+    },
+    {
+      "id": "339",
+      "item_id": "1268",
+      "service_id": "1411",
+      "item_name": "Curtain Without Linen",
+      "customer_price": "119.00"
+    },
+    {
+      "id": "340",
+      "item_id": "1269",
+      "service_id": "87",
+      "item_name": "Cushion Covers",
+      "customer_price": "46.00"
+    },
+    {
+      "id": "341",
+      "item_id": "1269",
+      "service_id": "1411",
+      "item_name": "Cushion Covers",
+      "customer_price": "27.00"
+    },
+    {
+      "id": "342",
+      "item_id": "1270",
+      "service_id": "1411",
+      "item_name": "Doormat",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "343",
+      "item_id": "1271",
+      "service_id": "1411",
+      "item_name": "Double Bed Sheet",
+      "customer_price": "33.00"
+    },
+    {
+      "id": "344",
+      "item_id": "1272",
+      "service_id": "1411",
+      "item_name": "Double Blanket",
+      "customer_price": "349.00"
+    },
+    {
+      "id": "345",
+      "item_id": "1273",
+      "service_id": "1411",
+      "item_name": "Duvet Double",
+      "customer_price": "220.00"
+    },
+    {
+      "id": "346",
+      "item_id": "1274",
+      "service_id": "1411",
+      "item_name": "Duvet Single",
+      "customer_price": "170.00"
+    },
+    {
+      "id": "347",
+      "item_id": "1275",
+      "service_id": "1411",
+      "item_name": "Foot Mats Large",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "348",
+      "item_id": "1276",
+      "service_id": "1411",
+      "item_name": "Foot Mats Small",
+      "customer_price": "59.00"
+    },
+    {
+      "id": "349",
+      "item_id": "1277",
+      "service_id": "87",
+      "item_name": "Four Seater Sofa",
+      "customer_price": "922.00"
+    },
+    {
+      "id": "283",
+      "item_id": "1234",
+      "service_id": "87",
+      "item_name": "Frock",
+      "customer_price": "50.00"
+    },
+    {
+      "id": "284",
+      "item_id": "1234",
+      "service_id": "1411",
+      "item_name": "Frock",
+      "customer_price": "35.00"
+    },
+    {
+      "id": "363",
+      "item_id": "1291",
+      "service_id": "1411",
+      "item_name": "Frock (Kids)",
+      "customer_price": "25.00"
+    },
+    {
+      "id": "285",
+      "item_id": "1235",
+      "service_id": "87",
+      "item_name": "Heavy Blouse",
+      "customer_price": "119.00"
+    },
+    {
+      "id": "286",
+      "item_id": "1235",
+      "service_id": "1411",
+      "item_name": "Heavy Blouse",
+      "customer_price": "30.00"
+    },
+    {
+      "id": "287",
+      "item_id": "1236",
+      "service_id": "87",
+      "item_name": "Heavy Dupatta",
+      "customer_price": "99.00"
+    },
+    {
+      "id": "288",
+      "item_id": "1236",
+      "service_id": "1411",
+      "item_name": "Heavy Dupatta",
+      "customer_price": "25.00"
+    },
+    {
+      "id": "289",
+      "item_id": "1237",
+      "service_id": "87",
+      "item_name": "Heavy Kurti",
+      "customer_price": "99.00"
+    },
+    {
+      "id": "290",
+      "item_id": "1237",
+      "service_id": "1411",
+      "item_name": "Heavy Kurti",
+      "customer_price": "49.00"
+    },
+    {
+      "id": "291",
+      "item_id": "1238",
+      "service_id": "87",
+      "item_name": "Heavy Saree",
+      "customer_price": "299.00"
+    },
+    {
+      "id": "292",
+      "item_id": "1238",
+      "service_id": "1411",
+      "item_name": "Heavy Saree",
+      "customer_price": "149.00"
+    },
+    {
+      "id": "261",
+      "item_id": "1220",
+      "service_id": "87",
+      "item_name": "Jacket",
+      "customer_price": "149.00"
+    },
+    {
+      "id": "293",
+      "item_id": "1239",
+      "service_id": "87",
+      "item_name": "Jacket",
+      "customer_price": "149.00"
+    },
+    {
+      "id": "294",
+      "item_id": "1239",
+      "service_id": "1411",
+      "item_name": "Jacket",
+      "customer_price": "50.00"
+    },
+    {
+      "id": "262",
+      "item_id": "1221",
+      "service_id": "87",
+      "item_name": "Jeans",
+      "customer_price": "99.00"
+    },
+    {
+      "id": "263",
+      "item_id": "1221",
+      "service_id": "1411",
+      "item_name": "Jeans",
+      "customer_price": "43.00"
+    },
+    {
+      "id": "364",
+      "item_id": "1292",
+      "service_id": "87",
+      "item_name": "Jumper Suit",
+      "customer_price": "50.00"
+    },
+    {
+      "id": "365",
+      "item_id": "1292",
+      "service_id": "1411",
+      "item_name": "Jumper Suit",
+      "customer_price": "25.00"
+    },
+    {
+      "id": "366",
+      "item_id": "1293",
+      "service_id": "87",
+      "item_name": "Kids Shirt/Pant",
+      "customer_price": "80.00"
+    },
+    {
+      "id": "367",
+      "item_id": "1293",
+      "service_id": "1411",
+      "item_name": "Kids Shirt/Pant",
+      "customer_price": "40.00"
+    },
+    {
+      "id": "295",
+      "item_id": "1240",
+      "service_id": "87",
+      "item_name": "Kurta",
+      "customer_price": "85.00"
+    },
+    {
+      "id": "296",
+      "item_id": "1240",
+      "service_id": "1411",
+      "item_name": "Kurta",
+      "customer_price": "45.00"
+    },
+    {
+      "id": "297",
+      "item_id": "1241",
+      "service_id": "87",
+      "item_name": "Kurta / Salwar Comiz",
+      "customer_price": "150.00"
+    },
+    {
+      "id": "298",
+      "item_id": "1242",
+      "service_id": "1411",
+      "item_name": "Ladies Inner Garment",
+      "customer_price": "40.00"
+    },
+    {
+      "id": "299",
+      "item_id": "1243",
+      "service_id": "87",
+      "item_name": "Leggings / Shalwar",
+      "customer_price": "150.00"
+    },
+    {
+      "id": "300",
+      "item_id": "1243",
+      "service_id": "1411",
+      "item_name": "Leggings / Shalwar",
+      "customer_price": "75.00"
+    },
+    {
+      "id": "301",
+      "item_id": "1244",
+      "service_id": "1411",
+      "item_name": "Lehanga Plain",
+      "customer_price": "210.00"
+    },
+    {
+      "id": "302",
+      "item_id": "1245",
+      "service_id": "87",
+      "item_name": "Lehanga/Choli Set",
+      "customer_price": "475.00"
+    },
+    {
+      "id": "303",
+      "item_id": "1245",
+      "service_id": "1411",
+      "item_name": "Lehanga/Choli Set",
+      "customer_price": "225.00"
+    },
+    {
+      "id": "304",
+      "item_id": "1246",
+      "service_id": "87",
+      "item_name": "Long Dress",
+      "customer_price": "149.00"
+    },
+    {
+      "id": "305",
+      "item_id": "1246",
+      "service_id": "1411",
+      "item_name": "Long Dress",
+      "customer_price": "60.00"
+    },
+    {
+      "id": "306",
+      "item_id": "1247",
+      "service_id": "1411",
+      "item_name": "Lowers/Uppers",
+      "customer_price": "40.00"
+    },
+    {
+      "id": "368",
+      "item_id": "1294",
+      "service_id": "1411",
+      "item_name": "Muffler",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "307",
+      "item_id": "1248",
+      "service_id": "87",
+      "item_name": "petticoat",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "308",
+      "item_id": "1248",
+      "service_id": "1411",
+      "item_name": "petticoat",
+      "customer_price": "25.00"
+    },
+    {
+      "id": "350",
+      "item_id": "1278",
+      "service_id": "1411",
+      "item_name": "Pillow/Cusion Covers",
+      "customer_price": "59.00"
+    },
+    {
+      "id": "309",
+      "item_id": "1249",
+      "service_id": "87",
+      "item_name": "Plain Blouse",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "310",
+      "item_id": "1249",
+      "service_id": "1411",
+      "item_name": "Plain Blouse",
+      "customer_price": "20.00"
+    },
+    {
+      "id": "311",
+      "item_id": "1250",
+      "service_id": "87",
+      "item_name": "Plain Dupatta",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "312",
+      "item_id": "1250",
+      "service_id": "1411",
+      "item_name": "Plain Dupatta",
+      "customer_price": "30.00"
+    },
+    {
+      "id": "313",
+      "item_id": "1251",
+      "service_id": "87",
+      "item_name": "Plain Kurti",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "314",
+      "item_id": "1251",
+      "service_id": "1411",
+      "item_name": "Plain Kurti",
+      "customer_price": "35.00"
+    },
+    {
+      "id": "315",
+      "item_id": "1252",
+      "service_id": "87",
+      "item_name": "Plain Pyjama",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "316",
+      "item_id": "1252",
+      "service_id": "1411",
+      "item_name": "Plain Pyjama",
+      "customer_price": "20.00"
+    },
+    {
+      "id": "317",
+      "item_id": "1253",
+      "service_id": "87",
+      "item_name": "Plain Saree",
+      "customer_price": "169.00"
+    },
+    {
+      "id": "318",
+      "item_id": "1253",
+      "service_id": "1411",
+      "item_name": "Plain Saree",
+      "customer_price": "70.00"
+    },
+    {
+      "id": "351",
+      "item_id": "1279",
+      "service_id": "1411",
+      "item_name": "Quilt Single",
+      "customer_price": "199.00"
+    },
+    {
+      "id": "352",
+      "item_id": "1280",
+      "service_id": "1411",
+      "item_name": "QuiltDouble",
+      "customer_price": "399.00"
+    },
+    {
+      "id": "369",
+      "item_id": "1295",
+      "service_id": "1411",
+      "item_name": "Raincoat",
+      "customer_price": "119.00"
+    },
+    {
+      "id": "264",
+      "item_id": "1222",
+      "service_id": "87",
+      "item_name": "Safari Suit",
+      "customer_price": "380.00"
+    },
+    {
+      "id": "265",
+      "item_id": "1222",
+      "service_id": "1411",
+      "item_name": "Safari Suit",
+      "customer_price": "250.00"
+    },
+    {
+      "id": "319",
+      "item_id": "1254",
+      "service_id": "1411",
+      "item_name": "Saree Cotton",
+      "customer_price": "175.00"
+    },
+    {
+      "id": "320",
+      "item_id": "1255",
+      "service_id": "87",
+      "item_name": "Saree Simple",
+      "customer_price": "250.00"
+    },
+    {
+      "id": "321",
+      "item_id": "1255",
+      "service_id": "1411",
+      "item_name": "Saree Simple",
+      "customer_price": "150.00"
+    },
+    {
+      "id": "322",
+      "item_id": "1256",
+      "service_id": "87",
+      "item_name": "Saree Zari",
+      "customer_price": "385.00"
+    },
+    {
+      "id": "323",
+      "item_id": "1256",
+      "service_id": "1411",
+      "item_name": "Saree Zari",
+      "customer_price": "250.00"
+    },
+    {
+      "id": "353",
+      "item_id": "1281",
+      "service_id": "1411",
+      "item_name": "Sataranji Big",
+      "customer_price": "249.00"
+    },
+    {
+      "id": "354",
+      "item_id": "1282",
+      "service_id": "1411",
+      "item_name": "Sataranji Small",
+      "customer_price": "119.00"
+    },
+    {
+      "id": "355",
+      "item_id": "1283",
+      "service_id": "87",
+      "item_name": "Shawl",
+      "customer_price": "80.00"
+    },
+    {
+      "id": "266",
+      "item_id": "1223",
+      "service_id": "87",
+      "item_name": "Shirt",
+      "customer_price": "89.00"
+    },
+    {
+      "id": "267",
+      "item_id": "1223",
+      "service_id": "1411",
+      "item_name": "Shirt",
+      "customer_price": "30.00"
+    },
+    {
+      "id": "370",
+      "item_id": "1296",
+      "service_id": "1411",
+      "item_name": "Shirt / T-Shirt",
+      "customer_price": "25.00"
+    },
+    {
+      "id": "324",
+      "item_id": "1257",
+      "service_id": "87",
+      "item_name": "Short Dress",
+      "customer_price": "89.00"
+    },
+    {
+      "id": "325",
+      "item_id": "1257",
+      "service_id": "1411",
+      "item_name": "Short Dress",
+      "customer_price": "40.00"
+    },
+    {
+      "id": "356",
+      "item_id": "1284",
+      "service_id": "87",
+      "item_name": "Silk Curtains",
+      "customer_price": "252.00"
+    },
+    {
+      "id": "357",
+      "item_id": "1285",
+      "service_id": "1411",
+      "item_name": "Sofa cover single",
+      "customer_price": "119.00"
+    },
+    {
+      "id": "358",
+      "item_id": "1286",
+      "service_id": "1411",
+      "item_name": "Sofa cover three seater",
+      "customer_price": "249.00"
+    },
+    {
+      "id": "371",
+      "item_id": "1297",
+      "service_id": "1411",
+      "item_name": "Soft Toy Extra Large",
+      "customer_price": "199.00"
+    },
+    {
+      "id": "372",
+      "item_id": "1298",
+      "service_id": "1411",
+      "item_name": "Soft Toy Large",
+      "customer_price": "149.00"
+    },
+    {
+      "id": "373",
+      "item_id": "1299",
+      "service_id": "1411",
+      "item_name": "Soft Toy Small",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "268",
+      "item_id": "1224",
+      "service_id": "87",
+      "item_name": "Sweat Shirts",
+      "customer_price": "99.00"
+    },
+    {
+      "id": "269",
+      "item_id": "1225",
+      "service_id": "87",
+      "item_name": "Sweater",
+      "customer_price": "85.00"
+    },
+    {
+      "id": "270",
+      "item_id": "1226",
+      "service_id": "87",
+      "item_name": "Sweater Full",
+      "customer_price": "190.00"
+    },
+    {
+      "id": "271",
+      "item_id": "1227",
+      "service_id": "87",
+      "item_name": "Sweater Half",
+      "customer_price": "150.00"
+    },
+    {
+      "id": "272",
+      "item_id": "1228",
+      "service_id": "87",
+      "item_name": "T shirt",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "273",
+      "item_id": "1228",
+      "service_id": "1411",
+      "item_name": "T shirt",
+      "customer_price": "25.00"
+    },
+    {
+      "id": "359",
+      "item_id": "1287",
+      "service_id": "1411",
+      "item_name": "Table Cloth Large",
+      "customer_price": "149.00"
+    },
+    {
+      "id": "360",
+      "item_id": "1288",
+      "service_id": "1411",
+      "item_name": "Table Cloth Small",
+      "customer_price": "99.00"
+    },
+    {
+      "id": "361",
+      "item_id": "1289",
+      "service_id": "87",
+      "item_name": "Three Seater Sofa",
+      "customer_price": "582.00"
+    },
+    {
+      "id": "274",
+      "item_id": "1229",
+      "service_id": "87",
+      "item_name": "Tie",
+      "customer_price": "79.00"
+    },
+    {
+      "id": "326",
+      "item_id": "1258",
+      "service_id": "87",
+      "item_name": "Top / Kamize",
+      "customer_price": "80.00"
+    },
+    {
+      "id": "327",
+      "item_id": "1258",
+      "service_id": "1411",
+      "item_name": "Top / Kamize",
+      "customer_price": "40.00"
+    },
+    {
+      "id": "275",
+      "item_id": "1230",
+      "service_id": "87",
+      "item_name": "Trouser",
+      "customer_price": "85.00"
+    },
+    {
+      "id": "276",
+      "item_id": "1230",
+      "service_id": "1411",
+      "item_name": "Trouser",
+      "customer_price": "39.00"
+    },
+    {
+      "id": "277",
+      "item_id": "1231",
+      "service_id": "87",
+      "item_name": "Waist Coat",
+      "customer_price": "129.00"
+    },
+    {
+      "id": "278",
+      "item_id": "1231",
+      "service_id": "1411",
+      "item_name": "Waist Coat",
+      "customer_price": "89.00"
+    },
+    {
+      "id": "328",
+      "item_id": "1259",
+      "service_id": "87",
+      "item_name": "Waist Coat",
+      "customer_price": "129.00"
+    },
+    {
+      "id": "329",
+      "item_id": "1259",
+      "service_id": "1411",
+      "item_name": "Waist Coat",
+      "customer_price": "59.00"
+    }
+  ]
+}

@@ -35,6 +35,8 @@ const BODY_PT = 7.5;
 const HEAD_PT = 7;
 /** A figure is shrunk to fit its column, never cut, and never below this. */
 const MIN_PT = 5;
+/** The smallest type a fit-to-page table steps down to. */
+const FIT_MIN_PT = 4;
 /** Narrowest a figure column is ever drawn, so it stays readable. */
 const MIN_VALUE_W = 26;
 /** Column rules, the same soft grey-green the Order Summary uses. */
@@ -74,6 +76,21 @@ export interface ReportTable {
    * read on its own. Defaults to 1.
    */
   keyColumns?: number;
+  /**
+   * The note printed under the table. Omitted on every KG report, which
+   * keeps the KG wording; another report sharing this renderer states its own.
+   */
+  footnote?: string;
+  /**
+   * Keep every column on one page width (landscape), shrinking the type to
+   * fit, instead of printing a wide table in parts. Off for the KG reports.
+   */
+  fitToPage?: boolean;
+  /**
+   * The last column is a row total: drawn banded and bold like the totals
+   * row. Off for the KG reports.
+   */
+  totalColumn?: boolean;
 }
 
 /**
@@ -119,22 +136,29 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
   const widestWord = (text: string) =>
     text.split(/\s+/).reduce((max, word) => Math.max(max, doc.widthOfString(word)), 0);
 
-  const minWidths = columns.map((column, index) => {
-    doc.font('Helvetica-Bold').fontSize(HEAD_PT);
+  /** Cell padding; a fit-to-page table that is still too wide tightens it. */
+  let padX = PAD_X;
+
+  /**
+   * Every column's narrowest readable width at the given type sizes.
+   * `ratio` scales the fixed floors with the type, for a fit-to-page table.
+   */
+  const measure = (bodyPt: number, headPt: number, ratio: number) => columns.map((column, index) => {
+    doc.font('Helvetica-Bold').fontSize(headPt);
     // A heading may wrap, but a single word of it should not be broken.
-    const headWord = Math.min(widestWord(column.label), 70) + PAD_X * 2;
+    const headWord = Math.min(widestWord(column.label), 70 * ratio) + padX * 2;
 
     if (isRight(index)) {
-      doc.font('Helvetica').fontSize(BODY_PT);
+      doc.font('Helvetica').fontSize(bodyPt);
       let widest = 0;
       for (const row of table.rows) widest = Math.max(widest, doc.widthOfString(cellOf(row, index)));
       doc.font('Helvetica-Bold');
       if (table.totalsRow) widest = Math.max(widest, doc.widthOfString(cellOf(table.totalsRow, index)));
-      return Math.ceil(Math.max(MIN_VALUE_W, headWord, widest + PAD_X * 2));
+      return Math.ceil(Math.max(MIN_VALUE_W * ratio, headWord, widest + padX * 2));
     }
 
     // A text column: as wide as its longest entry, up to the caller's limit.
-    doc.font('Helvetica').fontSize(BODY_PT);
+    doc.font('Helvetica').fontSize(bodyPt);
     let natural = 0;
     let longestWord = 0;
     for (const row of table.rows) {
@@ -144,10 +168,34 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
     }
     doc.font('Helvetica-Bold');
     if (table.totalsRow) natural = Math.max(natural, doc.widthOfString(cellOf(table.totalsRow, index)));
-    const cap = Math.max(40, column.width);
-    const wanted = Math.max(natural, Math.min(longestWord, cap)) + PAD_X * 2;
-    return Math.ceil(Math.max(40, headWord, Math.min(wanted, cap)));
+    const cap = Math.max(40 * ratio, column.width * ratio);
+    const wanted = Math.max(natural, Math.min(longestWord, cap)) + padX * 2;
+    return Math.ceil(Math.max(40 * ratio, headWord, Math.min(wanted, cap)));
   });
+
+  let bodyPt = BODY_PT;
+  let headPt = HEAD_PT;
+  let minWidths = measure(bodyPt, headPt, 1);
+
+  /*
+   * FIT TO ONE PAGE WIDTH, when the table asks for it: rather than printing
+   * in parts, the type steps down until every column fits across a
+   * landscape page; past the smallest readable size the columns themselves
+   * are narrowed to fit (figures then shrink to fit their cells).
+   */
+  if (table.fitToPage) {
+    const landscapeRoom = LANDSCAPE_W - MARGIN * 2;
+    const total = () => minWidths.reduce((a, b) => a + b, 0);
+    if (total() > landscapeRoom) {
+      padX = 2.5;
+      minWidths = measure(bodyPt, headPt, 1);
+    }
+    while (total() > landscapeRoom && bodyPt > FIT_MIN_PT) {
+      bodyPt = Math.max(FIT_MIN_PT, bodyPt - 0.25);
+      headPt = Math.max(FIT_MIN_PT, bodyPt - 0.5);
+      minWidths = measure(bodyPt, headPt, bodyPt / BODY_PT);
+    }
+  }
 
   // ---- 2 & 3. Page, and parts when one page width is not enough ----
   const sum = (indexes: number[]) => indexes.reduce((total, i) => total + minWidths[i], 0);
@@ -162,7 +210,7 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
   const values = all.slice(keyCount);
 
   let parts: number[][] = [all];
-  if (sum(all) > pageW && values.length > 1) {
+  if (!table.fitToPage && sum(all) > pageW && values.length > 1) {
     const room = pageW - sum(keys);
     // How many parts the figures need, packed greedily…
     let needed = 1;
@@ -244,7 +292,7 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
 
     /** Measured height of a text in a column of this part. */
     const textHeight = (text: string, w: number) =>
-      text === '' ? 0 : doc.heightOfString(text, { width: Math.max(4, w - PAD_X * 2) });
+      text === '' ? 0 : doc.heightOfString(text, { width: Math.max(4, w - padX * 2) });
 
     /** One cell: text columns wrap, figures shrink to fit; nothing is cut. */
     const drawCell = (
@@ -252,30 +300,32 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
     ) => {
       if (text === '') return;
       const index = part[k];
-      const inner = Math.max(4, widths[k] - PAD_X * 2);
+      const inner = Math.max(4, widths[k] - padX * 2);
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fillColor(color);
       if (isRight(index)) {
         let pt = size;
         doc.fontSize(pt);
-        while (pt > MIN_PT && doc.widthOfString(text) > inner) {
+        // A fit-to-page table may go smaller still, rather than overlap.
+        const floor = table.fitToPage ? Math.min(MIN_PT, size * 0.5) : Math.min(MIN_PT, size * 0.75);
+        while (pt > floor && doc.widthOfString(text) > inner) {
           pt -= 0.25;
           doc.fontSize(pt);
         }
         const h = doc.currentLineHeight();
-        doc.text(text, xs[k] + PAD_X, top + (rowH - h) / 2, {
+        doc.text(text, xs[k] + padX, top + (rowH - h) / 2, {
           width: inner, align: 'right', lineBreak: false,
         });
       } else {
         doc.fontSize(size);
         const h = doc.heightOfString(text, { width: inner });
-        doc.text(text, xs[k] + PAD_X, top + Math.max(PAD_Y, (rowH - h) / 2), {
+        doc.text(text, xs[k] + padX, top + Math.max(PAD_Y, (rowH - h) / 2), {
           width: inner, align: 'left',
         });
       }
     };
 
     // Heading band height, measured from the wrapped labels.
-    doc.font('Helvetica-Bold').fontSize(HEAD_PT);
+    doc.font('Helvetica-Bold').fontSize(headPt);
     const headH = Math.max(
       HEAD_MIN_H,
       ...part.map((index, k) => textHeight(columns[index].label, widths[k]) + PAD_Y * 2)
@@ -298,12 +348,12 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
     const head = () => {
       segTop = y;
       doc.rect(left, y, tableW, headH).fill(THEME.PRIMARY);
-      doc.font('Helvetica-Bold').fontSize(HEAD_PT);
+      doc.font('Helvetica-Bold').fontSize(headPt);
       part.forEach((index, k) => {
         const label = columns[index].label;
-        const inner = Math.max(4, widths[k] - PAD_X * 2);
+        const inner = Math.max(4, widths[k] - padX * 2);
         const h = doc.heightOfString(label, { width: inner });
-        doc.fillColor('#FFFFFF').text(label, xs[k] + PAD_X, y + (headH - h) / 2, {
+        doc.fillColor('#FFFFFF').text(label, xs[k] + padX, y + (headH - h) / 2, {
           width: inner, align: isRight(index) ? 'right' : 'left',
         });
       });
@@ -335,7 +385,7 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
     head();
 
     const rowHeight = (row: string[] | undefined, bold: boolean) => {
-      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(BODY_PT);
+      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bodyPt);
       let h = ROW_MIN_H;
       part.forEach((index, k) => {
         if (!isRight(index)) h = Math.max(h, textHeight(cellOf(row, index), widths[k]) + PAD_Y * 2);
@@ -347,7 +397,13 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
       const h = rowHeight(row, false);
       if (y + h > bottomLimit()) { newPage(); head(); }
       if (rowIndex % 2 === 1) doc.rect(left, y, tableW, h).fill(THEME.ZEBRA);
-      part.forEach((index, k) => drawCell(cellOf(row, index), k, y, h, false, BODY_PT, THEME.TEXT));
+      // A totals column is banded and bold, exactly like the totals row.
+      const isTotalCol = (index: number) => table.totalColumn === true && index === count - 1;
+      part.forEach((index, k) => {
+        if (isTotalCol(index)) doc.rect(xs[k], y, widths[k], h).fill(THEME.BAND);
+      });
+      part.forEach((index, k) =>
+        drawCell(cellOf(row, index), k, y, h, isTotalCol(index), bodyPt, THEME.TEXT));
       y += h;
       doc.strokeColor(THEME.RULE).lineWidth(0.5).moveTo(left, y).lineTo(left + tableW, y).stroke();
     });
@@ -357,7 +413,7 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
       const h = rowHeight(table.totalsRow, true) + 2;
       if (y + h > bottomLimit()) { newPage(); head(); }
       doc.rect(left, y, tableW, h).fill(THEME.BAND);
-      part.forEach((index, k) => drawCell(cellOf(table.totalsRow, index), k, y, h, true, BODY_PT, THEME.TEXT));
+      part.forEach((index, k) => drawCell(cellOf(table.totalsRow, index), k, y, h, true, bodyPt, THEME.TEXT));
       y += h;
       doc.strokeColor(THEME.PRIMARY).lineWidth(1).moveTo(left, y).lineTo(left + tableW, y).stroke();
     }
@@ -373,8 +429,9 @@ function layOut(doc: PDFKit.PDFDocument, table: ReportTable): void {
 
   doc.fillColor(THEME.MUTED).font('Helvetica').fontSize(7.5)
     .text(
-      'Weights are the kilograms already recorded against the orders in the period stated above. ' +
-        'This sheet reports them; it does not recalculate them.',
+      table.footnote ??
+        'Weights are the kilograms already recorded against the orders in the period stated above. ' +
+          'This sheet reports them; it does not recalculate them.',
       left, y, { width }
     );
 }

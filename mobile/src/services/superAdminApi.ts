@@ -381,6 +381,65 @@ export interface ItemCategory {
 }
 
 /** A staff account the Super Admin manages. */
+/* ---- Vehicle Information ---- */
+
+/** The four document images a vehicle carries. */
+export type VehicleDocKey = 'rc' | 'puc' | 'fitness' | 'tax';
+
+export interface VehicleProfile {
+  id: string;
+  registration_number: string;
+  assigned_rider: { id: string; name: string | null; mobile_number: string | null } | null;
+  /** Every rider assigned to this vehicle (several riders can share one). */
+  riders: Array<{ id: string; name: string | null; mobile_number: string | null }>;
+  /** YYYY-MM-DD. */
+  puc_valid_until: string;
+  fitness_valid_until: string;
+  tax_valid_until: string;
+  /** Each document's PHOTO (JPG) id; the file is `vehicleDocumentUrl(id)`. */
+  documents: Record<VehicleDocKey, string | null>;
+  /** Each document's PDF id, when one is attached; same URL. */
+  pdfs: Record<VehicleDocKey, string | null>;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * What New / Edit send. Files are uploaded first (`uploadVehicleFile`) and
+ * referred to by id, per document: { photo_id, pdf_id }. On Edit, a missing
+ * key keeps the file, null removes it, a new id replaces it.
+ */
+export interface VehicleSaveInput {
+  registration_number?: string;
+  puc_valid_until?: string;
+  fitness_valid_until?: string;
+  tax_valid_until?: string;
+  files?: Partial<Record<VehicleDocKey, { photo_id?: string | null; pdf_id?: string | null }>>;
+}
+
+/** A rider's license number, assigned vehicle and license photo. */
+export interface RiderLicense {
+  user_id: string;
+  name: string | null;
+  email: string | null;
+  mobile_number: string | null;
+  license_number: string | null;
+  vehicle: { id: string; registration_number: string } | null;
+  license_document_id: string | null;
+}
+
+export interface VehicleNotification {
+  id: string;
+  vehicle_id: string;
+  registration_number: string;
+  doc_type: 'PUC' | 'FITNESS' | 'TAX';
+  expiry_date: string;
+  title: string;
+  body: string;
+  is_read: boolean;
+  created_at: string;
+}
+
 export interface StaffAccount {
   id: string;
   role: 'MANAGER' | 'RIDER' | 'SORTER';
@@ -1020,6 +1079,27 @@ export interface TransactionSummary {
 }
 
 /** A business customer there is actually a report for. */
+/** The Order Information Report: orders down, items across. */
+export interface OrderInformationReport {
+  business: { id: string; name: string };
+  from: string;
+  to: string;
+  /** The item columns, in order. */
+  items: string[];
+  rows: Array<{
+    order_id: string;
+    order_number: string;
+    ordered_date: string;
+    ordered_date_label: string;
+    /** Keyed by item name; 0 when the order does not have the item. */
+    quantities: Record<string, number>;
+    /** The row's sum across every item. */
+    total: number;
+  }>;
+  item_totals: Record<string, number>;
+  grand_total: number;
+}
+
 export interface ReportableBusiness {
   id: string;
   name: string;
@@ -2142,6 +2222,97 @@ const superAdminApi = {
   },
 
   /** Every account of one role. Listing is unrestricted; creating is not. */
+  /* ---- Vehicle Information ---- */
+
+  listVehicles: async (search?: string): Promise<VehicleProfile[]> => {
+    const res = await apiClient.get<ApiResponse<{ vehicles: VehicleProfile[] }>>(
+      '/api/super-admin/vehicles', { params: search ? { search } : undefined }
+    );
+    return res.data.data.vehicles;
+  },
+
+  getVehicle: async (id: string): Promise<VehicleProfile> => {
+    const res = await apiClient.get<ApiResponse<VehicleProfile>>(`/api/super-admin/vehicles/${id}`);
+    return res.data.data;
+  },
+
+  /** Register a vehicle. Carries four photos, so it gets a longer timeout. */
+  createVehicle: async (input: VehicleSaveInput): Promise<VehicleProfile> => {
+    const res = await apiClient.post<ApiResponse<VehicleProfile>>(
+      '/api/super-admin/vehicles', input, { timeout: 180000 }
+    );
+    return res.data.data;
+  },
+
+  updateVehicle: async (id: string, input: VehicleSaveInput): Promise<VehicleProfile> => {
+    const res = await apiClient.put<ApiResponse<VehicleProfile>>(
+      `/api/super-admin/vehicles/${id}`, input, { timeout: 180000 }
+    );
+    return res.data.data;
+  },
+
+  /**
+   * Uploads ONE file for one document — its JPG photo or its PDF — and
+   * returns its id. One file per request, so a large PDF never travels
+   * inside the vehicle form.
+   */
+  uploadVehicleFile: async (
+    docKey: VehicleDocKey, kind: 'photo' | 'pdf', base64: string, fileName?: string
+  ): Promise<string> => {
+    const res = await apiClient.post<ApiResponse<{ id: string }>>(
+      '/api/super-admin/vehicles/files',
+      { doc_type: docKey, kind, base64, file_name: fileName },
+      { timeout: 300000 }
+    );
+    return res.data.data.id;
+  },
+
+  /**
+   * A document image's URL. PRIVATE: it only loads with the Super Admin's
+   * bearer token (`authHeader`), passed as the image's request headers.
+   */
+  vehicleDocumentUrl: (documentId: string): string =>
+    `${API_BASE_URL}/api/super-admin/vehicles/documents/${documentId}`,
+
+  /* ---- Rider license, photo and vehicle ---- */
+
+  /** Uploads a license photo (base64 JPG); returns its document id. */
+  uploadRiderLicensePhoto: async (base64: string): Promise<string> => {
+    const res = await apiClient.post<ApiResponse<{ document_id: string }>>(
+      '/api/super-admin/rider-licenses/photo', { image_base64: base64 }, { timeout: 120000 }
+    );
+    return res.data.data.document_id;
+  },
+
+  /** A license photo's URL. PRIVATE: loads only with `authHeader()`. */
+  riderLicensePhotoUrl: (documentId: string): string =>
+    `${API_BASE_URL}/api/super-admin/rider-licenses/photo/${documentId}`,
+
+  getRiderLicense: async (userId: string): Promise<RiderLicense> => {
+    const res = await apiClient.get<ApiResponse<RiderLicense>>(`/api/super-admin/rider-licenses/${userId}`);
+    return res.data.data;
+  },
+
+  saveRiderLicense: async (
+    userId: string,
+    input: { license_number: string; vehicle_id: string | null; license_document_id?: string | null }
+  ): Promise<RiderLicense> => {
+    const res = await apiClient.put<ApiResponse<RiderLicense>>(`/api/super-admin/rider-licenses/${userId}`, input);
+    return res.data.data;
+  },
+
+  getVehicleNotifications: async (): Promise<{ notifications: VehicleNotification[]; unread: number }> => {
+    const res = await apiClient.get<ApiResponse<{ notifications: VehicleNotification[]; unread: number }>>(
+      '/api/super-admin/vehicles/notifications'
+    );
+    return res.data.data;
+  },
+
+  /** Marks the given notifications read, or every one when no ids are passed. */
+  markVehicleNotificationsRead: async (ids?: string[]): Promise<void> => {
+    await apiClient.post('/api/super-admin/vehicles/notifications/read', { ids: ids ?? [] });
+  },
+
   getAccounts: async (
     segment: 'managers' | 'riders' | 'sorters'
   ): Promise<StaffAccount[]> => {
@@ -2943,6 +3114,29 @@ const superAdminApi = {
    * ================================================================= */
 
   /** The business customers with countable orders — the dropdown's list. */
+  /**
+   * ORDER INFORMATION REPORT — one establishment between two dates (both
+   * included): one row per order, one column per item, ordered quantities.
+   */
+  getOrderInformationReport: async (params: {
+    businessId: string; from: string; to: string;
+  }): Promise<OrderInformationReport> => {
+    const res = await apiClient.get<ApiResponse<OrderInformationReport>>(
+      '/api/super-admin/reports/order-information',
+      { params: { business_id: params.businessId, from: params.from, to: params.to } }
+    );
+    return res.data.data;
+  },
+
+  /** The same report's PDF and Excel, fetched with `FileSystem.downloadAsync`. */
+  orderInformationFileUrl: (
+    format: 'pdf' | 'xlsx',
+    params: { businessId: string; from: string; to: string }
+  ): string =>
+    `${API_BASE_URL}/api/super-admin/reports/order-information.${format}`
+      + `?business_id=${encodeURIComponent(params.businessId)}`
+      + `&from=${encodeURIComponent(params.from)}&to=${encodeURIComponent(params.to)}`,
+
   getReportableBusinesses: async (): Promise<ReportableBusiness[]> => {
     const res = await apiClient.get<ApiResponse<{ businesses: ReportableBusiness[] }>>(
       '/api/super-admin/reports/kg/businesses'

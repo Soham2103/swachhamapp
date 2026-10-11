@@ -116,16 +116,23 @@ export interface SearchServicesParams {
  * `base_price` remains the last fallback for an item with no customer price
  * at all, exactly as before.
  */
-const PRICE_SELECT = `COALESCE(
-                        (SELECT MIN(cp.customer_price) FROM customer_price_list cp
-                          WHERE cp.item_id = s.id AND cp.is_active = true),
-                        s.base_price, 0
-                      ) AS price,
-                      COALESCE(
-                        (SELECT MIN(cp.customer_price) FROM customer_price_list cp
-                          WHERE cp.item_id = s.id AND cp.is_active = true),
-                        s.base_price, 0
-                      ) AS customer_price,
+/*
+ * A PRICE THAT IS NOT SET STAYS NOT SET. An item that HAS customer price rows
+ * but whose prices are all NULL ("price not set") reads as NULL here, so the
+ * app shows "Price not set" -- it must not fall through to `base_price`, whose
+ * 0.00 / 1.00 placeholders would read as a real price. Only an item with no
+ * customer price row at all keeps the old `base_price` fallback.
+ */
+const CUSTOMER_PRICE_EXPR = `CASE
+                        WHEN EXISTS (SELECT 1 FROM customer_price_list cp
+                                      WHERE cp.item_id = s.id AND cp.is_active = true)
+                        THEN (SELECT MIN(cp.customer_price) FROM customer_price_list cp
+                               WHERE cp.item_id = s.id AND cp.is_active = true)
+                        ELSE COALESCE(s.base_price, 0)
+                      END`;
+
+const PRICE_SELECT = `${CUSTOMER_PRICE_EXPR} AS price,
+                      ${CUSTOMER_PRICE_EXPR} AS customer_price,
                       (SELECT cp.original_price FROM customer_price_list cp
                         WHERE cp.item_id = s.id AND cp.is_active = true
                         ORDER BY cp.customer_price ASC LIMIT 1) AS original_price`;

@@ -99,6 +99,15 @@ export default function SuperAdminReportsScreen({ navigation }: any) {
           subtitle="One business's linen in and out for a day, as a PDF or Excel"
           onPress={() => navigation.navigate('SuperAdminGatePass')}
         />
+
+        {/* ORDER INFORMATION: one establishment's orders over a date range,
+            one row per order and one column per item ordered. */}
+        <ReportCard
+          icon="list-outline"
+          title="ORDER INFORMATION REPORT"
+          subtitle="One establishment's orders between two dates, item by item"
+          onPress={() => navigation.navigate('SuperAdminOrderInformationReport')}
+        />
       </ScrollView>
     </SafeAreaView>
   );

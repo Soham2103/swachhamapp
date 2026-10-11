@@ -841,6 +841,19 @@ export const sorterApi = {
     return res.data.data;
   },
 
+  /**
+   * GATE PASS BY DATE — every business order placed on `date` (YYYY-MM-DD),
+   * one line per order item with its Opening, Processed and Balanced
+   * quantities. Read-only.
+   */
+  getGatePassOrders: async (date: string): Promise<SorterGatePassOrders> => {
+    const res = await apiClient.get<ApiResponse<SorterGatePassOrders>>(
+      '/api/sorter/gate-pass/orders',
+      { params: { date } }
+    );
+    return res.data.data;
+  },
+
   /** The rows, so the screen can show the figures before making a file. */
   getGatePass: async (params: { businessId: string; date: string }): Promise<SorterGatePass> => {
     const res = await apiClient.get<ApiResponse<SorterGatePass>>(
@@ -852,6 +865,10 @@ export const sorterApi = {
 
   /** The document's URL. Fetched with `FileSystem.downloadAsync`, which
       makes its own request, so the bearer token is attached separately. */
+  /** The Gate Pass by date as a PDF or an Excel file, for `downloadAsync`. */
+  gatePassOrdersFileUrl: (format: 'pdf' | 'xlsx', date: string): string =>
+    `${API_BASE_URL}/api/sorter/gate-pass/orders.${format}?date=${encodeURIComponent(date)}`,
+
   gatePassPdfUrl: (params: { businessId: string; date: string }): string =>
     `${API_BASE_URL}/api/sorter/gate-pass.pdf`
       + `?businessId=${encodeURIComponent(params.businessId)}`
@@ -918,6 +935,34 @@ export interface LinenPendingReport {
 }
 
 /** One row of the picker. */
+/** One order item on the Sorter's Gate Pass by date. */
+export interface SorterGatePassOrderRow {
+  sr_no: number;
+  establishment_name: string;
+  order_id: string;
+  order_number: string;
+  order_item_id: string;
+  item_name: string;
+  /** Ordered on that line. */
+  opening_quantity: number;
+  /** Processed and sent out so far for the same order and item. */
+  processed_quantity: number;
+  /** Opening − Processed. */
+  balanced_quantity: number;
+}
+
+export interface SorterGatePassOrders {
+  date: string;
+  date_label: string;
+  order_count: number;
+  rows: SorterGatePassOrderRow[];
+  totals: {
+    opening_quantity: number;
+    processed_quantity: number;
+    balanced_quantity: number;
+  };
+}
+
 export interface GatePassBusiness {
   id: string;
   name: string;

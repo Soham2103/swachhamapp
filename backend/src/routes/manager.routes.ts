@@ -340,7 +340,7 @@ for (const [path, type] of [
   router.post(`/requests/${path}`, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const authReq = req as AuthenticatedRequest;
-      const request = await submitRequest(authReq.user!.id, type, req.body ?? {});
+      const request = await submitRequest(authReq.user!.id, type, req.body ?? {}, authReq.user!.role);
       sendSuccess(res, request, 'Request submitted for approval', 201);
     } catch (error) {
       next(error);

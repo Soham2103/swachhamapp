@@ -340,7 +340,7 @@ async function resolveCustomerPrices(
    * and makes the precedence rule visible.
    */
   const placeholders = ids.map(() => '?').join(', ');
-  const result = await query<{ item_id: string; service_id: string | null; customer_price: string }>(
+  const result = await query<{ item_id: string; service_id: string | null; customer_price: string | null }>(
     `SELECT item_id, service_id, customer_price
        FROM customer_price_list
       WHERE is_active = true AND item_id IN (${placeholders})`,
@@ -351,6 +351,12 @@ async function resolveCustomerPrices(
   const fallback = new Map<string, number>();
   for (const row of result.rows) {
     const itemId = String(row.item_id);
+    /*
+     * A NULL customer price means "price not set": the line has no price, so
+     * it can never be ordered -- and Number(null) would otherwise bill it at
+     * 0. Skipped here, `requireCustomerPrices` then refuses it.
+     */
+    if (row.customer_price === null || row.customer_price === undefined) continue;
     if (row.service_id === null || row.service_id === undefined) {
       fallback.set(itemId, Number(row.customer_price));
     } else {

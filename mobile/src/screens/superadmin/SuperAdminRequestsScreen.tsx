@@ -10,6 +10,7 @@ import { sa, STATUS_TONE } from './styles';
 import superAdminApi, { CreationRequest, RequestType } from '../../services/superAdminApi';
 import PasswordFields, { passwordProblem } from './PasswordFields';
 import StaffEditSheet from './StaffEditSheet';
+import { AuthImage, licensePhotoUrl, useRiderPhotoHeaders } from './riderLicenseShared';
 
 /**
  * Business / Rider / Sorter Requests — the Super Admin's approval queue.
@@ -46,6 +47,8 @@ export default function SuperAdminRequestsScreen({ navigation, route }: any) {
       ? route.params.type
       : 'BUSINESS';
   const isStaff = tab === 'RIDER' || tab === 'SORTER';
+  /** The token for the private license photos on rider requests. */
+  const photoHeaders = useRiderPhotoHeaders();
   /** Edit an existing rider / sorter (select, change, Save). */
   const [editingStaff, setEditingStaff] = useState(false);
   const [showDecided, setShowDecided] = useState(false);
@@ -272,6 +275,22 @@ export default function SuperAdminRequestsScreen({ navigation, route }: any) {
                       <>
                         <Row label="Email (username)" value={r.payload?.email} />
                         <Row label="Mobile" value={r.payload?.mobile_number} />
+                        {/* A rider's license, vehicle and license photo, as submitted. */}
+                        {r.request_type === 'RIDER' && r.payload?.license_number ? (
+                          <>
+                            <Row label="License number" value={r.payload.license_number} />
+                            <Row label="Assigned vehicle" value={r.payload.vehicle_registration || 'Not assigned'} />
+                            {r.payload.license_document_id ? (
+                              <View style={{ marginTop: SPACING.xs }}>
+                                <AuthImage
+                                  url={licensePhotoUrl(String(r.payload.license_document_id))}
+                                  headers={photoHeaders}
+                                  height={150}
+                                />
+                              </View>
+                            ) : null}
+                          </>
+                        ) : null}
                       </>
                     )}
                   </View>
@@ -303,6 +322,19 @@ export default function SuperAdminRequestsScreen({ navigation, route }: any) {
                       no Business Information page to review them on, so it
                       keeps the two buttons it had.
                     */}
+                    {/* A RIDER request is edited on the rider form: every
+                        field, license, vehicle and photo included. */}
+                    {r.request_type === 'RIDER' ? (
+                      <TouchableOpacity
+                        style={[sa.buttonGhost, sa.flex, working && sa.buttonDisabled]}
+                        onPress={() => navigation.navigate('RiderForm', { mode: 'editRequest', request: r })}
+                        disabled={working}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Edit the rider request of ${r.subject_name}`}
+                      >
+                        <Text style={sa.buttonGhostText}>Edit</Text>
+                      </TouchableOpacity>
+                    ) : null}
                     {r.request_type === 'BUSINESS' ? (
                       <TouchableOpacity
                         style={[sa.buttonGhost, sa.flex, working && sa.buttonDisabled]}
@@ -323,13 +355,27 @@ export default function SuperAdminRequestsScreen({ navigation, route }: any) {
                     </TouchableOpacity>
                   </View>
                 ) : r.status === 'APPROVED' ? (
-                  <TouchableOpacity
-                    style={[sa.buttonGhost, working && sa.buttonDisabled]}
-                    onPress={() => setCredentialFor({ request: r, mode: 'RESEND' })}
-                    disabled={working}
-                  >
-                    <Text style={sa.buttonGhostText}>Set new password and resend</Text>
-                  </TouchableOpacity>
+                  <>
+                    {/* The approved rider's profile: license, vehicle, photo — and Edit. */}
+                    {r.request_type === 'RIDER' && r.created_entity_id ? (
+                      <TouchableOpacity
+                        style={[sa.buttonGhost, { flexDirection: 'row', gap: 6, justifyContent: 'center' }]}
+                        onPress={() => navigation.navigate('SuperAdminRiderProfile', { userId: r.created_entity_id })}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open the rider profile of ${r.subject_name}`}
+                      >
+                        <Ionicons name="person-circle-outline" size={18} color={COLORS.Primary} />
+                        <Text style={sa.buttonGhostText}>Rider Profile</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    <TouchableOpacity
+                      style={[sa.buttonGhost, working && sa.buttonDisabled]}
+                      onPress={() => setCredentialFor({ request: r, mode: 'RESEND' })}
+                      disabled={working}
+                    >
+                      <Text style={sa.buttonGhostText}>Set new password and resend</Text>
+                    </TouchableOpacity>
+                  </>
                 ) : null}
 
                 <Text style={[sa.cardMeta, { marginTop: SPACING.xs }]}>
@@ -352,6 +398,10 @@ export default function SuperAdminRequestsScreen({ navigation, route }: any) {
           kind={tab === 'RIDER' ? 'RIDER' : 'SORTER'}
           visible={editingStaff}
           onClose={() => setEditingStaff(false)}
+          onEditRider={(userId) => {
+            setEditingStaff(false);
+            navigation.navigate('RiderForm', { mode: 'editRider', userId });
+          }}
         />
       ) : null}
     </SafeAreaView>

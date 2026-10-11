@@ -48,6 +48,10 @@ import {
 import { sendSuccess } from '../utils/response';
 import { buildGatePass, gatePassFileName } from '../services/gatePass.service';
 import { buildGatePassPdf } from '../services/gatePassExport.service';
+import { buildGatePassOrders, GatePassOrders } from '../services/gatePassOrders.service';
+import {
+  renderKgReportPdf, renderKgReportXlsx, ReportTable,
+} from '../services/kgReportPdf.service';
 import { reportableBusinesses } from '../services/kgReport.service';
 import {
   buildLinenPendingReport,
@@ -980,6 +984,90 @@ router.get('/gate-pass/businesses', async (_req: Request, res: Response, next: N
   try {
     const businesses = await reportableBusinesses();
     sendSuccess(res, businesses, `${businesses.length} business(es)`);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GATE PASS BY DATE — every business order placed on `date`, one line per
+ * order item: Opening (ordered), Processed (sent out so far), Balanced.
+ * Read-only; see `gatePassOrders.service`.
+ */
+router.get('/gate-pass/orders', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildGatePassOrders(req.query.date);
+    sendSuccess(
+      res,
+      report,
+      `${report.rows.length} item line(s) across ${report.order_count} order(s) on ${report.date_label}.`
+    );
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GATE PASS BY DATE as PDF and Excel — the same table the screen shows,
+ * drawn by the renderer the KG reports use.
+ */
+function gatePassOrdersTable(report: GatePassOrders): ReportTable {
+  return {
+    title: 'Gate Pass',
+    subtitle: `${report.date_label}  ·  ${report.order_count} order(s)  ·  ` +
+      `${report.rows.length} item line(s)`,
+    keyColumns: 0,
+    fitToPage: true,
+    columns: [
+      { label: 'Sr. No.', width: 34, align: 'right' },
+      { label: 'Establishment Name', width: 150 },
+      { label: 'Order Number', width: 110 },
+      { label: 'Item Name', width: 150 },
+      { label: 'Opening Quantity', width: 64, align: 'right' },
+      { label: 'Processed Quantity', width: 64, align: 'right' },
+      { label: 'Balanced Quantity', width: 64, align: 'right' },
+    ],
+    rows: report.rows.map((r) => [
+      String(r.sr_no),
+      r.establishment_name,
+      r.order_number,
+      r.item_name,
+      String(r.opening_quantity),
+      String(r.processed_quantity),
+      String(r.balanced_quantity),
+    ]),
+    totalsRow: [
+      '', 'Total', '', '',
+      String(report.totals.opening_quantity),
+      String(report.totals.processed_quantity),
+      String(report.totals.balanced_quantity),
+    ],
+    footnote: 'Opening is the quantity ordered; Processed is what has been processed and sent out ' +
+      'for the same order and item; Balanced = Opening - Processed.',
+  };
+}
+
+router.get('/gate-pass/orders.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildGatePassOrders(req.query.date);
+    const pdf = await renderKgReportPdf(gatePassOrdersTable(report));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="GatePass_${report.date_label}.pdf"`);
+    res.setHeader('Content-Length', String(pdf.length));
+    res.end(pdf);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/gate-pass/orders.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildGatePassOrders(req.query.date);
+    const book = renderKgReportXlsx(gatePassOrdersTable(report));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="GatePass_${report.date_label}.xlsx"`);
+    res.setHeader('Content-Length', String(book.length));
+    res.end(book);
   } catch (error) {
     next(error);
   }

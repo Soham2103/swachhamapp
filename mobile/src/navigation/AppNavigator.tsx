@@ -187,6 +187,8 @@ import SorterBatchProcessingScreen
   from '../screens/sorter/SorterBatchProcessingScreen';
 import SorterLinenPendingScreen
   from '../screens/sorter/SorterLinenPendingScreen';
+import SorterGatePassOrdersScreen
+  from '../screens/sorter/SorterGatePassOrdersScreen';
 
 import SorterBatchDistributionScreen
   from '../screens/sorter/SorterBatchDistributionScreen';
@@ -254,6 +256,13 @@ import SuperAdminGstReportScreen from '../screens/superadmin/SuperAdminGstReport
 import SuperAdminRegisteredUsersScreen from '../screens/superadmin/SuperAdminRegisteredUsersScreen';
 import SuperAdminDailyReportScreen from '../screens/superadmin/SuperAdminDailyReportScreen';
 import SuperAdminDailyBillingScreen from '../screens/superadmin/SuperAdminDailyBillingScreen';
+import SuperAdminOrderInformationReportScreen from '../screens/superadmin/SuperAdminOrderInformationReportScreen';
+import SuperAdminVehiclesScreen from '../screens/superadmin/SuperAdminVehiclesScreen';
+import SuperAdminVehicleFormScreen from '../screens/superadmin/SuperAdminVehicleFormScreen';
+import SuperAdminVehicleProfileScreen from '../screens/superadmin/SuperAdminVehicleProfileScreen';
+import SuperAdminNotificationsScreen from '../screens/superadmin/SuperAdminNotificationsScreen';
+import SuperAdminRiderProfileScreen from '../screens/superadmin/SuperAdminRiderProfileScreen';
+import RiderFormScreen from '../screens/superadmin/RiderFormScreen';
 import SuperAdminGatePassScreen from '../screens/superadmin/SuperAdminGatePassScreen';
 import SuperAdminEditBusinessScreen from '../screens/superadmin/SuperAdminEditBusinessScreen';
 import SuperAdminEditRequestScreen from '../screens/superadmin/SuperAdminEditRequestScreen';
@@ -743,6 +752,10 @@ function ManagerStack() {
       {/* Rider and sorter share a screen; `kind` says which. */}
       <Stack.Screen name="ManagerNewStaff" component={ManagerNewStaffScreen} />
       <Stack.Screen name="ManagerRequests" component={ManagerRequestsScreen} />
+      {/* Rider registration, the same as the Super Admin's: the form (edit a
+          pending request) and the profile of a rider the manager registered. */}
+      <Stack.Screen name="RiderForm" component={RiderFormScreen} />
+      <Stack.Screen name="SuperAdminRiderProfile" component={SuperAdminRiderProfileScreen} />
       {/* The two ORDER tabs: Customer Requests and Business Requests. Separate
           from ManagerRequests above, which is the manager's own account
           creation requests and is unchanged. */}
@@ -782,8 +795,11 @@ function SuperAdminStack() {
       <Stack.Screen name="SorterScanScreen" component={SorterScanScreen} />
       <Stack.Screen name="SorterDefectCaptureScreen" component={SorterDefectCaptureScreen} />
       <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
-      {/* Gate Pass, PDF only on this side -- see the screen. */}
-      <Stack.Screen name="SorterGatePassScreen">
+      {/* Gate Pass: date first, then every business order of that day. */}
+      <Stack.Screen name="SorterGatePassScreen" component={SorterGatePassOrdersScreen} />
+      {/* The per-business Gate Pass (PDF only on this side), still reachable
+          from the screen above. */}
+      <Stack.Screen name="SorterBusinessGatePassScreen">
         {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
       </Stack.Screen>
       {/* Linen Pending Report: read-only, PDF. */}
@@ -825,6 +841,22 @@ function SuperAdminStack() {
         name="SuperAdminDailyBilling"
         component={SuperAdminDailyBillingScreen}
       />
+      {/* Order Information Report: one establishment, a date range,
+          orders down and items across. */}
+      <Stack.Screen
+        name="SuperAdminOrderInformationReport"
+        component={SuperAdminOrderInformationReportScreen}
+      />
+      {/* Vehicle Information: register (New / Edit), profile, and the
+          notification centre for the document-expiry notices. */}
+      <Stack.Screen name="SuperAdminVehicles" component={SuperAdminVehiclesScreen} />
+      <Stack.Screen name="SuperAdminVehicleForm" component={SuperAdminVehicleFormScreen} />
+      <Stack.Screen name="SuperAdminVehicleProfile" component={SuperAdminVehicleProfileScreen} />
+      <Stack.Screen name="SuperAdminNotifications" component={SuperAdminNotificationsScreen} />
+      {/* A rider's profile: license number, assigned vehicle, license photo. */}
+      <Stack.Screen name="SuperAdminRiderProfile" component={SuperAdminRiderProfileScreen} />
+      {/* The rider form: New, Edit request, Edit rider (shared with the Manager). */}
+      <Stack.Screen name="RiderForm" component={RiderFormScreen} />
       {/* Gate Pass: the Admin's copy, with both formats. The Sorter's
           entry below renders the SAME screen with role="SORTER", which is
           what keeps one business's pass identical on both sides. */}
@@ -941,8 +973,11 @@ function SorterStack() {
           batch -> batch barcode scan. Added alongside the routes above, which
           keep working exactly as they did. */}
       <Stack.Screen name="SorterBatchProcessingScreen" component={SorterBatchProcessingScreen} />
-      {/* Gate Pass, PDF only on this side -- see the screen. */}
-      <Stack.Screen name="SorterGatePassScreen">
+      {/* Gate Pass: date first, then every business order of that day. */}
+      <Stack.Screen name="SorterGatePassScreen" component={SorterGatePassOrdersScreen} />
+      {/* The per-business Gate Pass (PDF only on this side), still reachable
+          from the screen above. */}
+      <Stack.Screen name="SorterBusinessGatePassScreen">
         {(props: any) => <SuperAdminGatePassScreen {...props} role="SORTER" />}
       </Stack.Screen>
       {/* Linen Pending Report: read-only, PDF. */}

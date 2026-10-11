@@ -113,6 +113,17 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
     }, [load])
   );
 
+  /* The notification bell's unread count (vehicle document expiries). */
+  const [unreadNotices, setUnreadNotices] = useState(0);
+  useFocusEffect(
+    useCallback(() => {
+      superAdminApi
+        .getVehicleNotifications()
+        .then((d) => setUnreadNotices(d.unread))
+        .catch(() => undefined);
+    }, [])
+  );
+
   const onRefresh = () => {
     setRefreshing(true);
     load();
@@ -139,6 +150,27 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
             <Text style={styles.greeting}>Super Admin</Text>
             <Text style={styles.name}>{user?.name || ''}</Text>
           </View>
+          {/* The notification centre: vehicle document-expiry notices. */}
+          <TouchableOpacity
+            style={styles.iconBtn}
+            onPress={() => navigation.navigate('SuperAdminNotifications')}
+            accessibilityRole="button"
+            accessibilityLabel={`Notifications${unreadNotices > 0 ? `, ${unreadNotices} unread` : ''}`}
+          >
+            <Ionicons name="notifications-outline" size={22} color={COLORS.TextSecondary} />
+            {unreadNotices > 0 ? (
+              <View
+                style={{
+                  position: 'absolute', top: 4, right: 4, minWidth: 18, height: 18, borderRadius: 9,
+                  backgroundColor: COLORS.Error, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>
+                  {unreadNotices > 99 ? '99+' : unreadNotices}
+                </Text>
+              </View>
+            ) : null}
+          </TouchableOpacity>
           <TouchableOpacity style={styles.iconBtn} onPress={logout}>
             <Ionicons name="log-out-outline" size={22} color={COLORS.TextSecondary} />
           </TouchableOpacity>
@@ -440,6 +472,17 @@ export default function SuperAdminDashboardScreen({ navigation }: any) {
         {/* Purchase: the bills Swachham receives for running its own
             laundry, their payments and the supplier master. Company-wide —
             these are not a customer's costs. */}
+        {/* Vehicle Information: the vehicle register, its documents and
+            their expiry dates. */}
+        <TouchableOpacity
+          style={[styles.wideAction, { marginBottom: SPACING.sm }]}
+          onPress={() => navigation.navigate('SuperAdminVehicles')}
+        >
+          <Ionicons name="car-outline" size={18} color={COLORS.Primary} />
+          <Text style={styles.wideActionText}>Vehicle Information</Text>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.TextSecondary} />
+        </TouchableOpacity>
+
         <TouchableOpacity
           style={[styles.wideAction, { marginBottom: SPACING.sm }]}
           onPress={() => navigation.navigate('SuperAdminPurchase')}

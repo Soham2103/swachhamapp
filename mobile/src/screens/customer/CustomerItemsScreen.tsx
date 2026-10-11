@@ -92,11 +92,16 @@ export default function CustomerItemsScreen({ navigation, route }: any) {
               </Text>
             </View>
           ) : (
-            items.map((item) => (
+            items.map((item) => {
+              /* No price set: shown as "Price not set" and cannot be ordered. */
+              const unpriced = item.price === null || Number(item.price) === 0;
+              return (
               <TouchableOpacity
                 key={item.id}
-                style={styles.card}
-                onPress={() => setChosen(item)}
+                style={[styles.card, unpriced && styles.cardUnpriced]}
+                onPress={() => !unpriced && setChosen(item)}
+                disabled={unpriced}
+                accessibilityState={{ disabled: unpriced }}
                 accessibilityRole="button"
                 accessibilityLabel={`${item.name}, choose service and quantity`}
                 activeOpacity={0.9}
@@ -124,6 +129,7 @@ export default function CustomerItemsScreen({ navigation, route }: any) {
                   </Text>
                 </View>
 
+                {unpriced ? null : (
                 <View style={styles.addPill}>
                   <Ionicons
                     name="add"
@@ -134,8 +140,10 @@ export default function CustomerItemsScreen({ navigation, route }: any) {
                     Add
                   </Text>
                 </View>
+                )}
               </TouchableOpacity>
-            ))
+              );
+            })
           )}
           <View style={{ height: SPACING.xl }} />
         </ScrollView>
@@ -438,6 +446,8 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
 
+  /* An item with no price set: dimmed, and it cannot be tapped. */
+  cardUnpriced: { opacity: 0.6 },
   addPill: {
     flexDirection: 'row',
     alignItems: 'center',

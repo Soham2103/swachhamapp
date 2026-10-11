@@ -11,6 +11,8 @@ import { errorHandler } from './middleware/errorHandler';
 import socketService from './services/socket.service';
 import { startAutoApprovalSweeper } from './services/orderAutoApproval.service';
 import { startDailyReportWhatsAppSchedule } from './services/dailyReportWhatsApp.service';
+import { ensureVehicleSchema, startVehicleExpirySchedule } from './services/vehicle.service';
+import { ensureRiderLicenseSchema } from './services/riderLicense.service';
 
 // Routes
 import authRoutes from './routes/auth.routes';
@@ -29,6 +31,7 @@ import locationRoutes from './routes/location.routes';
 import chatRoutes from './routes/chat.routes';
 import superAdminRoutes from './routes/superAdmin.routes';
 import managerRoutes from './routes/manager.routes';
+import riderRegistrationRoutes from './routes/riderRegistration.routes';
 import { UPLOAD_ROOT, UPLOAD_URL_PREFIX } from './utils/fileStorage';
 import adminRoutes from './routes/admin.routes';
 import riderRoutes from './routes/rider.routes';
@@ -143,6 +146,14 @@ const PRICE_UPLOAD_PATH =
  * one behind it changes nothing.
  */
 const SCAN_ORDER_PATH = /^\/api\/businesses\/scan-order\/read$/;
+/**
+ * VEHICLE INFORMATION — registering (POST) or editing (PUT) a vehicle carries
+ * its document photos as base64. Skipped here and parsed with a larger limit
+ * in superAdminVehicle.routes.ts, for the same reason as the four above.
+ */
+const VEHICLE_SAVE_PATH = /^\/api\/super-admin\/vehicles(\/\d+|\/files)?$/;
+/** A rider's license photo upload (base64), for the same reason. */
+const RIDER_LICENSE_PHOTO_PATH = /^\/api\/(super-admin\/rider-licenses|rider-registration)\/photo$/;
 
 app.use((req, res, next) => {
   if (
@@ -152,6 +163,12 @@ app.use((req, res, next) => {
       PRICE_UPLOAD_PATH.test(req.path) ||
       SCAN_ORDER_PATH.test(req.path))
   ) {
+    return next();
+  }
+  if ((req.method === 'POST' || req.method === 'PUT') && VEHICLE_SAVE_PATH.test(req.path)) {
+    return next();
+  }
+  if (req.method === 'POST' && RIDER_LICENSE_PHOTO_PATH.test(req.path)) {
     return next();
   }
   return jsonParser(req, res, next);
@@ -192,6 +209,8 @@ app.use('/api/location', locationRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/manager', managerRoutes);
+// Rider registration (both Super Admin and Manager; checked per route inside).
+app.use('/api/rider-registration', riderRegistrationRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/rider', riderRoutes);
 // The one ticket router. Every role uses it; the service decides what each
@@ -232,6 +251,15 @@ server.listen(PORT, '0.0.0.0', () => {
    * once at start, before any Sorter transaction can be holding the tables.
    */
   void ensurePartialDispatchSchema();
+
+  /*
+   * Vehicle Information: its tables, created if missing, and the hourly
+   * check that sends the 10-day document-expiry notifications.
+   */
+  void ensureVehicleSchema()
+    .then(() => ensureRiderLicenseSchema())
+    .catch(() => undefined);
+  startVehicleExpirySchedule();
 });
 
 // Graceful Shutdown

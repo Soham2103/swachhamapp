@@ -32,6 +32,9 @@ import {
 import { buildGatePass, gatePassFileName } from '../services/gatePass.service';
 import { buildGatePassPdf, buildGatePassXlsx } from '../services/gatePassExport.service';
 import { AuthenticatedRequest } from '../middleware/auth';
+import {
+  buildOrderInformationReport, OrderInformationReport,
+} from '../services/orderInformationReport.service';
 
 const router: Router = express.Router();
 
@@ -599,6 +602,91 @@ router.get('/reports/kg/day-wise.xlsx', async (req: Request, res: Response, next
     const sc = scope(req);
     const report = await dayWiseHotelItemKg(window(req), sc);
     sendXlsx(res, await dayWiseTable(report, sc), report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+/* ===================================================================
+ * ORDER INFORMATION REPORT
+ *
+ *   /reports/order-information?business_id=&from=&to=
+ *
+ * One establishment's orders between two dates (both included): one row per
+ * order, one column per item with that order's ordered quantity. Read-only;
+ * see `orderInformationReport.service`.
+ * =================================================================== */
+router.get('/reports/order-information', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildOrderInformationReport(
+      req.query.business_id, req.query.from, req.query.to
+    );
+    sendSuccess(res, report, `${report.rows.length} order(s) for ${report.business.name}`);
+  } catch (error) { next(error); }
+});
+
+/**
+ * The same report as a table, for its PDF and its Excel file — drawn by the
+ * renderer the KG reports use, so it looks and behaves like them.
+ */
+function orderInformationTable(report: OrderInformationReport): ReportTable {
+  return {
+    title: 'Order Information Report',
+    subtitle: `${report.business.name}  ·  ${periodLabel(report.from, report.to)}  ·  ` +
+      `${report.rows.length} order(s)  ·  ${report.items.length} item(s)  ·  ${report.grand_total} pcs in total`,
+    highlights: [`ESTABLISHMENT: ${report.business.name.toUpperCase()}`],
+    // Ordered Date and Order Number name the row; repeated if the items
+    // need more than one page width.
+    keyColumns: 2,
+    // Every item on one page width, as asked, rather than in parts.
+    fitToPage: true,
+    // The Total column looks like the Total row: banded and bold.
+    totalColumn: true,
+    columns: [
+      { label: 'Ordered Date', width: 70 },
+      { label: 'Order Number', width: 110 },
+      ...report.items.map((item) => ({ label: item, width: 60, align: 'right' as const })),
+      { label: 'Total', width: 60, align: 'right' as const },
+    ],
+    rows: report.rows.map((row) => [
+      row.ordered_date_label,
+      row.order_number,
+      ...report.items.map((item) => String(row.quantities[item] ?? 0)),
+      String(row.total),
+    ]),
+    totalsRow: [
+      'Total',
+      '',
+      ...report.items.map((item) => String(report.item_totals[item] ?? 0)),
+      String(report.grand_total),
+    ],
+    footnote: 'Quantities are the pieces ordered on each order, as recorded. ' +
+      'This sheet reports them; it does not recalculate them.',
+  };
+}
+
+router.get('/reports/order-information.pdf', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildOrderInformationReport(
+      req.query.business_id, req.query.from, req.query.to
+    );
+    const table = orderInformationTable(report);
+    sendPdf(res, await renderKgReportPdf(table), `${table.title} ${report.business.name}`, report.from, report.to);
+  } catch (error) { next(error); }
+});
+
+router.get('/reports/order-information.xlsx', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const report = await buildOrderInformationReport(
+      req.query.business_id, req.query.from, req.query.to
+    );
+    const table = orderInformationTable(report);
+    const book = renderKgReportXlsx(table);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${kgReportFileName(`${table.title} ${report.business.name}`, report.from, report.to, 'xlsx')}"`
+    );
+    res.setHeader('Content-Length', String(book.length));
+    res.end(book);
   } catch (error) { next(error); }
 });
 

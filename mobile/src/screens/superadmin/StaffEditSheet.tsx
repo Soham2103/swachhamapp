@@ -45,6 +45,7 @@ export default function StaffEditSheet({
   initial,
   onClose,
   onSaved,
+  onEditRider,
 }: {
   kind: StaffKind;
   visible: boolean;
@@ -52,6 +53,12 @@ export default function StaffEditSheet({
   initial?: { id: string } | null;
   onClose: () => void;
   onSaved?: (account: StaffAccount) => void;
+  /**
+   * RIDER: picking a rider opens the full rider form instead (name, email,
+   * mobile, license number, vehicle, license photo), so a rider's details
+   * are all edited in one place.
+   */
+  onEditRider?: (userId: string) => void;
 }) {
   const noun = NOUN[kind];
   const [accounts, setAccounts] = useState<StaffAccount[]>([]);
@@ -192,7 +199,7 @@ export default function StaffEditSheet({
                         <TouchableOpacity
                           key={a.id}
                           style={sa.choice}
-                          onPress={() => pick(a)}
+                          onPress={() => (kind === 'RIDER' && onEditRider ? onEditRider(a.id) : pick(a))}
                           accessibilityRole="button"
                           accessibilityLabel={`Edit ${a.name || a.email || noun}`}
                         >
@@ -272,6 +279,7 @@ export default function StaffEditSheet({
                       Change a field to enable Save.
                     </Text>
                   ) : null}
+
                 </>
               )}
 

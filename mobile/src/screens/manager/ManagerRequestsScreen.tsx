@@ -9,6 +9,7 @@ import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
 import { sa } from '../superadmin/styles';
 import { StatusPill } from './ManagerDashboardScreen';
 import managerApi, { CreationRequest } from '../../services/managerApi';
+import { AuthImage, licensePhotoUrl, useRiderPhotoHeaders } from '../superadmin/riderLicenseShared';
 
 /**
  * My Requests.
@@ -32,6 +33,8 @@ export default function ManagerRequestsScreen({ navigation }: any) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  /** The token for the private license photos on rider requests. */
+  const photoHeaders = useRiderPhotoHeaders();
 
   const load = useCallback(async () => {
     setError('');
@@ -155,8 +158,48 @@ export default function ManagerRequestsScreen({ navigation }: any) {
                       <>
                         <Detail label="Email" value={r.payload?.email} />
                         <Detail label="Mobile" value={r.payload?.mobile_number} />
+                        {r.request_type === 'RIDER' && r.payload?.license_number ? (
+                          <>
+                            <Detail label="License number" value={r.payload.license_number} />
+                            <Detail label="Assigned vehicle" value={r.payload.vehicle_registration || 'Not assigned'} />
+                            {r.payload.license_document_id ? (
+                              <View style={{ marginTop: SPACING.xs }}>
+                                <AuthImage
+                                  url={licensePhotoUrl(String(r.payload.license_document_id))}
+                                  headers={photoHeaders}
+                                  height={150}
+                                />
+                              </View>
+                            ) : null}
+                          </>
+                        ) : null}
                       </>
                     )}
+
+                    {/* A rider: Edit while still pending (the whole form), and
+                        the rider's profile once approved. */}
+                    {r.request_type === 'RIDER' && r.status === 'PENDING' ? (
+                      <TouchableOpacity
+                        style={[sa.buttonGhost, { flexDirection: 'row', gap: 6, justifyContent: 'center' }]}
+                        onPress={() => navigation.navigate('RiderForm', { mode: 'editRequest', request: r })}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Edit the rider request of ${r.subject_name}`}
+                      >
+                        <Ionicons name="create-outline" size={18} color={COLORS.Primary} />
+                        <Text style={sa.buttonGhostText}>Edit</Text>
+                      </TouchableOpacity>
+                    ) : null}
+                    {r.request_type === 'RIDER' && r.status === 'APPROVED' && r.created_entity_id ? (
+                      <TouchableOpacity
+                        style={[sa.buttonGhost, { flexDirection: 'row', gap: 6, justifyContent: 'center' }]}
+                        onPress={() => navigation.navigate('SuperAdminRiderProfile', { userId: r.created_entity_id })}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Open the rider profile of ${r.subject_name}`}
+                      >
+                        <Ionicons name="person-circle-outline" size={18} color={COLORS.Primary} />
+                        <Text style={sa.buttonGhostText}>Rider Profile</Text>
+                      </TouchableOpacity>
+                    ) : null}
                     {r.status === 'APPROVED' ? (
                       <Text style={[sa.cardMeta, { marginTop: SPACING.xs }]}>
                         Approved {r.approved_at ? new Date(r.approved_at).toLocaleDateString() : ''}

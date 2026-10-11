@@ -35,6 +35,8 @@ import accountRoutes from './superAdminAccounts.routes';
 import businessAccountRoutes from './superAdminBusinessAccount.routes';
 import purchaseRoutes from './superAdminPurchase.routes';
 import reportRoutes from './superAdminReport.routes';
+import vehicleRoutes from './superAdminVehicle.routes';
+import riderLicenseRoutes from './superAdminRiderLicense.routes';
 
 const router = Router();
 
@@ -53,6 +55,11 @@ const asString = (value: unknown): string | undefined =>
  * Everything under /api/super-admin/prices is SUPER_ADMIN only.
  */
 router.use('/prices', priceRoutes);
+/* Vehicle Information: the register, its private document images and the
+   expiry notifications. Super Admin only, by the pair above. */
+router.use('/vehicles', vehicleRoutes);
+/* A rider's license number, license photo and assigned vehicle. */
+router.use('/rider-licenses', riderLicenseRoutes);
 
 /**
  * POST /api/super-admin/items
