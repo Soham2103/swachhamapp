@@ -49,8 +49,9 @@ async function toJpeg(uri: string, width?: number, height?: number): Promise<Doc
 }
 
 /**
- * Asks for the permission it needs, opens the camera or the gallery, and
- * returns the picked image as a JPG. Null when the user cancels.
+ * Asks for the camera permission when needed, opens the camera or the
+ * photo picker, and returns the picked image as a JPG. Null when the user
+ * cancels.
  */
 export async function pickDocumentPhoto(source: 'camera' | 'library'): Promise<DocumentPhoto | null> {
   if (source === 'camera') {
@@ -58,12 +59,11 @@ export async function pickDocumentPhoto(source: 'camera' | 'library'): Promise<D
     if (!permission.granted) {
       throw new Error('Camera permission is needed to take a photo. Allow it in the phone settings.');
     }
-  } else {
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      throw new Error('Photo access is needed to choose an image. Allow it in the phone settings.');
-    }
   }
+  // THE GALLERY NEEDS NO PERMISSION. launchImageLibraryAsync opens Android's
+  // photo picker, which returns only the image the user chooses. The app
+  // declares no media permission (Google Play's photo policy), so asking
+  // for one here would always be refused and block a path that works.
 
   const options: ImagePicker.ImagePickerOptions = {
     mediaTypes: ['images'],

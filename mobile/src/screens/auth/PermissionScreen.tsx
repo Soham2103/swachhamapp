@@ -18,7 +18,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { getNotifications } from '../../services/expoNotifications';
 import * as Location from 'expo-location';
 import { Camera } from 'expo-camera';
-import * as ImagePicker from 'expo-image-picker';
 
 import {
   useNavigation,
@@ -52,7 +51,6 @@ export default function PermissionScreen() {
       notifications: false,
       location: false,
       camera: false,
-      photos: false,
     });
 
 
@@ -213,38 +211,6 @@ export default function PermissionScreen() {
     };
 
 
-  // =====================================================
-  // PHOTOS / MEDIA - OPTIONAL
-  // =====================================================
-
-  const requestPhotos =
-    async () => {
-
-      try {
-
-        const result =
-          await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-        const granted =
-          result.status === 'granted';
-
-        setPermissions(prev => ({
-          ...prev,
-          photos: granted,
-        }));
-
-        return granted;
-
-      } catch (error) {
-
-        console.error(
-          'Photo permission error:',
-          error
-        );
-
-        return false;
-      }
-    };
 
 
   // =====================================================
@@ -473,10 +439,10 @@ export default function PermissionScreen() {
          * EVERY REQUIRED PERMISSION GRANTED
          * =================================================
          *
-         * Photos remains optional and DOES NOT block.
+         * There is no Photos step: choosing a picture goes
+         * through Android's photo picker, which needs no
+         * permission (see AndroidManifest.xml).
          */
-
-        await requestPhotos();
 
 
         /*
@@ -549,7 +515,6 @@ export default function PermissionScreen() {
         | 'notifications'
         | 'location'
         | 'camera'
-        | 'photos'
     ) => {
 
       if (type === 'notifications') {
@@ -632,13 +597,6 @@ export default function PermissionScreen() {
         return;
       }
 
-
-      if (type === 'photos') {
-
-        await requestPhotos();
-
-        return;
-      }
     };
 
 
@@ -763,22 +721,6 @@ export default function PermissionScreen() {
           />
 
 
-          {/* PHOTOS */}
-
-          <PermissionCard
-            icon="images-outline"
-            title="Photos & Media"
-            description="Select photos for your profile and business."
-            granted={
-              permissions.photos
-            }
-            required={false}
-            onPress={() =>
-              handlePermissionPress(
-                'photos'
-              )
-            }
-          />
 
         </View>
 
