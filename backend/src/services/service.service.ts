@@ -1,4 +1,9 @@
 import { query } from '../config/database';
+import {
+  customerFromPriceSql,
+  customerOfferedServiceSql,
+  customerOfferedServicesByItem,
+} from './customerServiceOffer';
 import { logger } from '../utils/logger';
 import { AppError } from '../utils/appError';
 
@@ -123,11 +128,15 @@ export interface SearchServicesParams {
  * 0.00 / 1.00 placeholders would read as a real price. Only an item with no
  * customer price row at all keeps the old `base_price` fallback.
  */
+/*
+ * PER-SERVICE PRICING: the "from" figure is the lowest price among the
+ * services a customer can actually choose (customerServiceOffer.ts) -- never
+ * a price for a service that is not offered.
+ */
 const CUSTOMER_PRICE_EXPR = `CASE
                         WHEN EXISTS (SELECT 1 FROM customer_price_list cp
                                       WHERE cp.item_id = s.id AND cp.is_active = true)
-                        THEN (SELECT MIN(cp.customer_price) FROM customer_price_list cp
-                               WHERE cp.item_id = s.id AND cp.is_active = true)
+                        THEN ${customerFromPriceSql('s')}
                         ELSE COALESCE(s.base_price, 0)
                       END`;
 
@@ -135,7 +144,16 @@ const PRICE_SELECT = `${CUSTOMER_PRICE_EXPR} AS price,
                       ${CUSTOMER_PRICE_EXPR} AS customer_price,
                       (SELECT cp.original_price FROM customer_price_list cp
                         WHERE cp.item_id = s.id AND cp.is_active = true
+                          AND cp.customer_price = ${customerFromPriceSql('s')}
                         ORDER BY cp.customer_price ASC LIMIT 1) AS original_price`;
+
+/**
+ * AN ITEM IS LISTED FOR CUSTOMERS ONLY WHEN AT LEAST ONE SERVICE IS PRICED
+ * FOR IT (customerServiceOffer.ts). Replaces "has any active price row",
+ * which listed an item whose only rows were unset or for no orderable
+ * service.
+ */
+const OFFERED_TO_CUSTOMERS = customerOfferedServiceSql('s');
 
 /* Nothing to join any more — the price is a sub-query. Kept as an empty
    string so the statements that interpolate it need no edit. */
@@ -150,6 +168,21 @@ const SERVICE_TYPES_SELECT = `
 
 interface ServiceQueryRow extends Omit<Service, 'service_types'> {
   service_types: string | null;
+}
+
+/**
+ * The services each item is offered for: exactly the ones the Super Admin
+ * has priced (customerServiceOffer.ts), never the mapping table's list.
+ */
+async function toServices(rows: ServiceQueryRow[]): Promise<Service[]> {
+  const offered = await customerOfferedServicesByItem(
+    rows.map((row) => row.id),
+    'positive'
+  );
+  return rows.map((row) => ({
+    ...toService(row),
+    service_types: (offered.get(String(row.id)) || []).map((service) => service.code),
+  }));
 }
 
 function toService(row: ServiceQueryRow): Service {
@@ -191,8 +224,7 @@ async function getCategories(scope?: string): Promise<Category[]> {
         */
        LEFT JOIN services s
               ON s.category_id = c.id AND s.is_active = true AND s.kind = 'ITEM'
-             AND EXISTS (SELECT 1 FROM customer_price_list cp
-                          WHERE cp.item_id = s.id AND cp.is_active = true)
+             AND ${OFFERED_TO_CUSTOMERS}
       WHERE ${conditions.join(' AND ')}
       GROUP BY c.id
       /* And a category left with nothing in it is not shown. An empty tile is
@@ -229,10 +261,7 @@ async function getServices(
    * prices are added: an item becomes visible the moment it is given one, with
    * no second list to maintain.
    */
-  conditions.push(
-    `EXISTS (SELECT 1 FROM customer_price_list cp
-              WHERE cp.item_id = s.id AND cp.is_active = true)`
-  );
+  conditions.push(OFFERED_TO_CUSTOMERS);
 
   if (resolved) {
     conditions.push(`s.scope = ?`);
@@ -283,7 +312,7 @@ async function getServices(
     values
   );
 
-  return { services: result.rows.map(toService), total, page, limit };
+  return { services: await toServices(result.rows), total, page, limit };
 }
 
 /** Search matching services/items directly from the services table. */
@@ -310,10 +339,7 @@ async function searchServices(params: SearchServicesParams): Promise<Service[]> 
    * prices are added: an item becomes visible the moment it is given one, with
    * no second list to maintain.
    */
-  conditions.push(
-    `EXISTS (SELECT 1 FROM customer_price_list cp
-              WHERE cp.item_id = s.id AND cp.is_active = true)`
-  );
+  conditions.push(OFFERED_TO_CUSTOMERS);
 
   if (resolved) {
     conditions.push(`s.scope = ?`);
@@ -356,7 +382,7 @@ async function searchServices(params: SearchServicesParams): Promise<Service[]> 
     values
   );
 
-  return result.rows.map(toService);
+  return toServices(result.rows);
 }
 
 async function getServiceById(id: string, scope?: string): Promise<Service> {
@@ -385,7 +411,7 @@ async function getServiceById(id: string, scope?: string): Promise<Service> {
   if (!service) {
     throw new AppError('Service not found', 404);
   }
-  return toService(service);
+  return (await toServices([service]))[0];
 }
 
 async function getPopularServices(scope?: string): Promise<Service[]> {
@@ -411,7 +437,7 @@ async function getPopularServices(scope?: string): Promise<Service[]> {
       LIMIT 10`,
     values
   );
-  return result.rows.map(toService);
+  return toServices(result.rows);
 }
 
 
@@ -436,74 +462,24 @@ export interface ItemServiceOption {
  * The list screen cannot answer it, because an item has one row there and
  * potentially several prices.
  *
- * The services come from `item_service_types` — the same mapping the cart
- * validates against — so every option offered here can actually be added.
- *
- * The price uses the same precedence as everywhere else: the service's own
- * row first, the item's fallback row second, and NEVER another service's row.
+ * The services are the ones the Super Admin has priced -- the same rule the
+ * cart and the order validate against -- so every option offered here can
+ * actually be added. See customerServiceOffer.ts.
  */
 async function getItemServiceOptions(itemId: string): Promise<ItemServiceOption[]> {
-  const result = await query<any>(
-    `SELECT st.id AS service_id, st.name, st.code,
-            COALESCE(
-              (SELECT cp.customer_price FROM customer_price_list cp
-                WHERE cp.item_id = ? AND cp.is_active = true
-                  AND cp.service_id = st.id
-                LIMIT 1),
-              (SELECT cp.customer_price FROM customer_price_list cp
-                WHERE cp.item_id = ? AND cp.is_active = true
-                  AND cp.service_id IS NULL
-                LIMIT 1)
-            ) AS price
-       FROM services st
-      WHERE st.kind = 'SERVICE_TYPE' AND st.is_active = true
-        AND (
-          /*
-           * MAPPED, OR PRICED. Either is enough to offer the service.
-           *
-           * item_service_types was the only source and it disagrees with the
-           * price list on the three commonest items in the catalogue: Jeans,
-           * Shirt and T shirt are mapped to Wash & Iron alone, which has no
-           * price, while the Dry Clean and Wash & Fold prices they DO carry
-           * were never mapped. The screen therefore offered one unpriced
-           * choice and hid two priced ones.
-           *
-           * Giving an item a price for a service is an explicit decision to
-           * sell that service, so a price is treated as sufficient. The
-           * mapping still stands on its own for an item priced by a fallback
-           * row rather than per service.
-           */
-          EXISTS (SELECT 1 FROM item_service_types m
-                   WHERE m.item_id = ? AND m.service_id = st.id)
-          OR EXISTS (SELECT 1 FROM customer_price_list cp
-                      WHERE cp.item_id = ? AND cp.is_active = true
-                        AND cp.service_id = st.id)
-        )
-      /*
-       * A SERVICE WITH NO PRICE IS NOT OFFERED.
-       *
-       * item_service_types says which services an item COULD have; the price
-       * list says which it actually has. Only two services are priced today --
-       * Wash & Fold and Dry Clean -- and there are no service_id IS NULL
-       * fallback rows at all, so Wash & Iron resolved to null for every item
-       * and was still returned. The screen then offered it as a choice that
-       * shows no price and cannot be costed, which is what "Wash & Iron is not
-       * working" was.
-       *
-       * Filtering on the resolved price rather than on a list of service codes
-       * means Wash & Iron appears by itself the moment it is priced, with
-       * nothing here to change.
-       */
-      HAVING price IS NOT NULL
-      ORDER BY st.display_order ASC, st.name ASC`,
-    // price-for-this-service, price-fallback, mapped, priced
-    [itemId, itemId, itemId, itemId]
-  );
-  return result.rows.map((row) => ({
-    service_id: String(row.service_id),
-    name: row.name,
-    code: row.code,
-    price: row.price === null || row.price === undefined ? null : Number(row.price),
+  /*
+   * PER-SERVICE PRICING: exactly the services the Super Admin has priced for
+   * this item, each with its own price (customerServiceOffer.ts). A service
+   * left unset is not offered at all, so the item screen never shows a
+   * choice that cannot be added, and service and price come from the same
+   * row so they cannot be mismatched.
+   */
+  const offered = await customerOfferedServicesByItem([itemId], 'positive');
+  return (offered.get(String(itemId)) || []).map((service) => ({
+    service_id: service.service_id,
+    name: service.name,
+    code: service.code,
+    price: service.price,
   }));
 }
 

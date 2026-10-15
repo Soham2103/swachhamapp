@@ -407,7 +407,9 @@ async function createOrder(
         ? null
         : String(item.laundry_service_id),
     }));
-    const customerPrices = await requireCustomerPrices(priceLines);
+    // Only services the Super Admin has priced can be ordered
+    // (customerServiceOffer.ts), re-checked here at checkout.
+    const customerPrices = await requireCustomerPrices(priceLines, { offeredOnly: true });
     for (const item of cartItems) {
       const serviceId = item.laundry_service_id === null || item.laundry_service_id === undefined
         ? null

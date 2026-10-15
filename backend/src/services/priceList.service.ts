@@ -2,6 +2,7 @@ import { query } from '../config/database';
 import { AppError } from '../utils/appError';
 import { logger } from '../utils/logger';
 import { legacyCoverageSql, offeredServicesByItem } from './businessServiceOffer';
+import { customerOfferedServicesByItem } from './customerServiceOffer';
 import {
   catalogueScope,
   categoryLabel,
@@ -380,7 +381,17 @@ async function resolveCustomerPrices(
  * Used at order time, where an unpriced line cannot be billed.
  */
 async function requireCustomerPrices(
-  lines: Array<{ itemId: string; serviceId?: string | null }> | string[]
+  lines: Array<{ itemId: string; serviceId?: string | null }> | string[],
+  options: {
+    /**
+     * CUSTOMER ORDERS: a line for a named service is priced only when the
+     * Super Admin has priced that service for the item
+     * (customerServiceOffer.ts), so an unset service can never be ordered --
+     * even from a cart filled before its price was removed. Lines with no
+     * service keep the item's fallback rate.
+     */
+    offeredOnly?: boolean;
+  } = {}
 ): Promise<Map<string, number>> {
   const normalised = (lines as Array<any>).map((entry) => {
     const itemId = String(typeof entry === 'object' ? entry.itemId : entry);
@@ -394,6 +405,21 @@ async function requireCustomerPrices(
   });
 
   const prices = await resolveCustomerPrices(normalised);
+  if (options.offeredOnly) {
+    const offered = await customerOfferedServicesByItem(
+      normalised.map((l) => l.itemId),
+      'any'
+    );
+    for (const line of normalised) {
+      if (!line.serviceId) continue;
+      const key = priceKey(line.itemId, line.serviceId);
+      const match = (offered.get(line.itemId) || []).find(
+        (service) => service.service_id === line.serviceId
+      );
+      if (match) prices.set(key, match.price);
+      else prices.delete(key);
+    }
+  }
 
   const missing = normalised.filter((l) => !prices.has(priceKey(l.itemId, l.serviceId)));
   if (missing.length > 0) {
@@ -743,13 +769,12 @@ const GUEST_SERVICE_TYPES_EXPR = `
  * above no longer exists: a price saved here is exactly what makes the
  * service orderable.
  *
- * With a laundry type (a business price list or its item picker): all three.
- * Without one (the CUSTOMER price list): the mapping table, unchanged.
+ * The same holds for the CUSTOMER price list (customerServiceOffer.ts).
  */
-function serviceTypesSelect(laundryType?: LaundryType | string | null): string {
-  return laundryType === 'hotel' || laundryType === 'guest'
-    ? `${GUEST_SERVICE_TYPES_EXPR} AS service_types`
-    : SERVICE_TYPES_SELECT;
+function serviceTypesSelect(_laundryType?: LaundryType | string | null): string {
+  // Every price list -- Hotel, Guest and the CUSTOMER list -- now offers all
+  // three services for pricing; the saved prices decide what can be ordered.
+  return `${GUEST_SERVICE_TYPES_EXPR} AS service_types`;
 }
 
 /**
@@ -850,7 +875,7 @@ const CUSTOMER_PRICE_SELECT = `
             i.unit, p.customer_price, p.original_price, p.is_active,
             i.is_active AS item_is_active,
             p.service_id, st.name AS service_name,
-            ${SERVICE_TYPES_SELECT},
+            ${serviceTypesSelect()},
             p.created_at, p.updated_at
        FROM customer_price_list p
        JOIN services i ON i.id = p.item_id
@@ -959,6 +984,13 @@ async function createCustomerPrice(input: CustomerPriceInput): Promise<CustomerP
   // Null for "every service". Rejects a service the item is not offered for,
   // which would be a row the cart and the order could never read.
   const serviceId = await assertServiceTypeForItem(itemId, input.service_id);
+  // PER-SERVICE PRICING: a new customer price is for one service.
+  if (!serviceId) {
+    throw new AppError(
+      'Choose the service this price is for: Wash & Fold, Wash & Iron or Dry Clean.',
+      400
+    );
+  }
   const price = parsePrice(input.customer_price, 'Customer price');
   const original = parseOptionalPrice(input.original_price, 'Original price');
   const isActive = parseFlag(input.is_active, true);
@@ -1541,7 +1573,10 @@ async function assertServiceTypeForItem(
     throw new AppError('A valid service type is required.', 400);
   }
 
-  if (laundryType === 'hotel' || laundryType === 'guest') {
+  // Per-service pricing applies to every price list, customer included: any
+  // active service may be priced, and the saved prices decide what can be
+  // ordered. The mapping check below is kept only for an unknown caller.
+  if (laundryType === undefined || laundryType === null || laundryType === 'hotel' || laundryType === 'guest') {
     /*
      * ANY ACTIVE SERVICE TYPE MAY BE PRICED ON A BUSINESS PRICE LIST, at
      * either rate (per-service pricing -- see businessServiceOffer.ts).
@@ -2235,6 +2270,8 @@ async function createCatalogueItem(input: CatalogueItemInput): Promise<Priceable
 }
 
 export interface NewItemInput extends CatalogueItemInput {
+  /** The service the first price is for (required). */
+  service_id?: unknown;
   customer_price?: unknown;
   original_price?: unknown;
 }
@@ -2248,6 +2285,18 @@ export interface NewItemInput extends CatalogueItemInput {
  */
 async function createItemWithCustomerPrice(input: NewItemInput): Promise<CustomerPriceRow> {
   const price = parsePrice(input.customer_price, 'Customer price');
+  /*
+   * PER-SERVICE PRICING: the new item's first price names its service, so
+   * customers are offered exactly that service and no other. Checked before
+   * the item is created, so a refused request leaves no orphan item.
+   */
+  const serviceId = await assertServiceTypeForItem('0', input.service_id);
+  if (!serviceId) {
+    throw new AppError(
+      'Choose the service this price is for: Wash & Fold, Wash & Iron or Dry Clean.',
+      400
+    );
+  }
   const original = parseOptionalPrice(input.original_price, 'Original price');
   const isActive = parseFlag(input.is_active, true);
 
@@ -2256,9 +2305,9 @@ async function createItemWithCustomerPrice(input: NewItemInput): Promise<Custome
   const item = await createCatalogueItem(input);
 
   const priceInsert = await query(
-    `INSERT INTO customer_price_list (item_id, customer_price, original_price, is_active)
-     VALUES (?, ?, ?, ?)`,
-    [item.id, price, original, isActive]
+    `INSERT INTO customer_price_list (item_id, service_id, customer_price, original_price, is_active)
+     VALUES (?, ?, ?, ?, ?)`,
+    [item.id, serviceId, price, original, isActive]
   );
 
   logger.info(`[PriceList] item "${item.name}" (${item.id}) priced at ${price}`);

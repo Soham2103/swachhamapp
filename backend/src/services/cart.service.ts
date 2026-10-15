@@ -1,6 +1,7 @@
 import { query } from '../config/database';
 import { quoteForDefaultAddress, UNKNOWN } from './deliveryFee.service';
 import { logger } from '../utils/logger';
+import { customerOfferedServicesByItem } from './customerServiceOffer';
 
 /*
  * DELIVERY IS NO LONGER A FLAT FEE.
@@ -97,27 +98,14 @@ async function getCart(userId: string): Promise<Cart> {
     `SELECT ci.id, ci.cart_id, ci.service_id, s.name AS service_name,
             ci.laundry_service_id,
             ls.name AS laundry_service_name,
-            COALESCE(
-              (SELECT cp.customer_price FROM customer_price_list cp
-                WHERE cp.item_id = ci.service_id AND cp.is_active = true
-                  AND cp.service_id = ci.laundry_service_id
-                LIMIT 1),
-              (SELECT cp.customer_price FROM customer_price_list cp
-                WHERE cp.item_id = ci.service_id AND cp.is_active = true
-                  AND cp.service_id IS NULL
-                LIMIT 1)
-            ) AS price,
-            s.unit, s.image_url, ci.quantity,
-            COALESCE(
-              (SELECT cp.customer_price FROM customer_price_list cp
-                WHERE cp.item_id = ci.service_id AND cp.is_active = true
-                  AND cp.service_id = ci.laundry_service_id
-                LIMIT 1),
-              (SELECT cp.customer_price FROM customer_price_list cp
-                WHERE cp.item_id = ci.service_id AND cp.is_active = true
-                  AND cp.service_id IS NULL
-                LIMIT 1)
-            ) * ci.quantity AS item_total
+            -- A line with no service keeps the item's fallback rate, as it
+            -- always has. A line WITH a service is priced below, from the
+            -- services the Super Admin has priced (customerServiceOffer.ts).
+            (SELECT cp.customer_price FROM customer_price_list cp
+              WHERE cp.item_id = ci.service_id AND cp.is_active = true
+                AND cp.service_id IS NULL
+              LIMIT 1) AS price,
+            s.unit, s.image_url, ci.quantity
      FROM cart_items ci
      JOIN services s ON s.id = ci.service_id
      LEFT JOIN services ls ON ls.id = ci.laundry_service_id
@@ -126,7 +114,31 @@ async function getCart(userId: string): Promise<Cart> {
     [cart.id]
   );
 
-  const items = itemsResult.rows;
+  /*
+   * PER-SERVICE PRICING. A line's price is its service's configured price --
+   * the same figure the item screen showed and checkout will bill. A service
+   * whose price has since been removed reads as null ("Price not set"), so
+   * the line cannot be checked out.
+   */
+  const offered = await customerOfferedServicesByItem(
+    itemsResult.rows.map((row) => row.service_id),
+    'positive'
+  );
+  const items: CartItem[] = itemsResult.rows.map((row) => {
+    let price: number | null =
+      row.price === null || row.price === undefined ? null : Number(row.price);
+    if (row.laundry_service_id !== null && row.laundry_service_id !== undefined) {
+      const match = (offered.get(String(row.service_id)) || []).find(
+        (service) => service.service_id === String(row.laundry_service_id)
+      );
+      price = match ? match.price : null;
+    }
+    return {
+      ...row,
+      price,
+      item_total: price === null ? null : price * Number(row.quantity),
+    };
+  });
   /*
    * An unpriced line contributes NOTHING to the subtotal rather than NaN.
    * It cannot be checked out either — the order refuses it — and the screen
@@ -174,11 +186,9 @@ async function addItem(
   serviceId: string,
   quantity: number,
   /**
-   * The laundry SERVICE chosen for this item — Wash & Iron or Dry Clean.
-   *
-   * Optional: a catalogue where an item is offered for only one service, or
-   * a caller that predates the choice, adds the item without one and is
-   * priced from the item's fallback rate.
+   * The laundry SERVICE chosen for this item — Wash & Fold, Wash & Iron or
+   * Dry Clean. Required, and it must be one the Super Admin has priced for
+   * the item (per-service pricing).
    */
   laundryServiceId?: string | null
 ): Promise<Cart> {
@@ -205,54 +215,36 @@ async function addItem(
     ? null
     : String(laundryServiceId);
 
-  /*
-   * A named service must be one the ITEM IS ACTUALLY OFFERED FOR.
-   * `item_service_types` is the mapping the catalogue and the order both
-   * resolve through, so a cart line for a service the item is not offered
-   * for could never be priced or fulfilled.
-   */
-  if (chosenService !== null) {
-    const offered = await query<{ id: string }>(
-      `SELECT st.id
-         FROM services st
-         JOIN item_service_types m ON m.service_id = st.id
-        WHERE st.id = ? AND st.kind = 'SERVICE_TYPE' AND st.is_active = true
-          AND m.item_id = ?`,
-      [chosenService, serviceId]
-    );
-    if (!offered.rows[0]) {
-      throw new Error('That service is not available for this item.');
-    }
-  }
-
-  const serviceResult = await query<{
-    id: string; is_active: number; name: string; customer_price: string | null;
-  }>(
-    `SELECT s.id, s.is_active, s.name,
-            COALESCE(
-              (SELECT cp.customer_price FROM customer_price_list cp
-                WHERE cp.item_id = s.id AND cp.is_active = true
-                  AND cp.service_id = ?
-                LIMIT 1),
-              (SELECT cp.customer_price FROM customer_price_list cp
-                WHERE cp.item_id = s.id AND cp.is_active = true
-                  AND cp.service_id IS NULL
-                LIMIT 1)
-            ) AS customer_price
-       FROM services s
-      WHERE s.id = ?`,
-    [chosenService, serviceId]
+  const itemResult = await query<{ id: string; is_active: number; name: string }>(
+    `SELECT s.id, s.is_active, s.name FROM services s WHERE s.id = ?`,
+    [serviceId]
   );
-  const service = serviceResult.rows[0];
+  const service = itemResult.rows[0];
   if (!service || !service.is_active) {
     throw new Error('Service not found or unavailable');
   }
-  if (service.customer_price === null || service.customer_price === undefined) {
+
+  /*
+   * PER-SERVICE PRICING: the item can be added only for a service the Super
+   * Admin has priced for it (customerServiceOffer.ts), at that service's
+   * price. A service left unset cannot be chosen, and a line always names
+   * its service, so price and service cannot be mismatched.
+   */
+  const offered = (await customerOfferedServicesByItem([serviceId], 'positive'))
+    .get(String(serviceId)) || [];
+  if (offered.length === 0) {
     throw new Error(
       `${service.name} has no price set yet, so it cannot be added to the cart.`
     );
   }
-  const priceAtAdd = Number(service.customer_price);
+  if (chosenService === null) {
+    throw new Error('Please choose a laundry service for this item.');
+  }
+  const match = offered.find((option) => option.service_id === chosenService);
+  if (!match) {
+    throw new Error('That service is not available for this item.');
+  }
+  const priceAtAdd = match.price;
 
   const cartResult = await query<{ id: string }>(
     `SELECT id FROM carts WHERE user_id = ?`,
