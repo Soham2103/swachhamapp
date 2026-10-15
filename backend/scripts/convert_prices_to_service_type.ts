@@ -41,6 +41,7 @@
 import dotenv from 'dotenv';
 import { query, getClient } from '../src/config/database';
 import { pool } from '../src/config/database';
+import { guestServiceCodes } from '../src/services/guestCatalogue';
 
 dotenv.config();
 
@@ -98,16 +99,38 @@ async function main() {
 
   const plans: Plan[] = [];
   for (const row of base.rows) {
-    // The services this item is actually offered for — the same predicate the
-    // order screens and the import validator use.
-    const offered = await query<{ id: number; name: string }>(
-      `SELECT st.id, st.name
+    /*
+     * The services this base rate actually covers -- the same "legacy" rule
+     * businessServiceOffer.ts applies: Hotel, the item_service_types mapping;
+     * Guest, the Guest rule (towels Wash & Fold, everything else Wash & Iron,
+     * plus Dry Clean where mapped). So the conversion never makes a service
+     * orderable that was not already, and never withdraws one that was.
+     */
+    const mapped = await query<{ id: number; name: string; code: string }>(
+      `SELECT st.id, st.name, st.code
          FROM item_service_types m
          JOIN services st ON st.id = m.service_id
         WHERE m.item_id = ? AND st.kind = 'SERVICE_TYPE' AND st.is_active = 1
         ORDER BY st.name`,
       [row.item_id]
     );
+    let offered = mapped;
+    if (row.laundry_type === 'guest') {
+      const item = await query<{ washing_group: string | null }>(
+        `SELECT washing_group FROM services WHERE id = ?`,
+        [row.item_id]
+      );
+      const codes = guestServiceCodes(
+        item.rows[0]?.washing_group ?? null,
+        mapped.rows.map((s) => s.code)
+      );
+      offered = await query<{ id: number; name: string; code: string }>(
+        `SELECT id, name, code FROM services
+          WHERE kind = 'SERVICE_TYPE' AND is_active = 1
+          ORDER BY name`
+      );
+      offered = { ...offered, rows: offered.rows.filter((s) => codes.includes(s.code)) };
+    }
     // Services that already carry their own price for this item and type.
     const taken = await query<{ service_id: number }>(
       `SELECT service_id FROM business_price_list

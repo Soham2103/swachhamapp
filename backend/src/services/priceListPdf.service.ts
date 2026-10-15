@@ -304,6 +304,10 @@ export async function buildBusinessPriceListDocument(
     if (!includeUnset && row.effective_price === null) return false;
     // A disabled rate is not a rate this business is charged.
     if (row.price !== null && !row.is_active) return false;
+    // The old "All services" rate prints on the service lines it still
+    // covers (as their inherited figure), never as a line of its own: per
+    // service, only what the business can actually order is listed.
+    if (row.service_id === null) return false;
     return true;
   });
 

@@ -5,8 +5,8 @@ import {
   categoryLabel,
   guestCategoryFilter,
   isGuest,
-  serviceCodesFor,
 } from './guestCatalogue';
+import { codesOf, offeredServiceSql, offeredServicesByItem } from './businessServiceOffer';
 
 /**
  * WHICH CATALOGUE, AND WHY IT DEPENDS ON THE LAUNDRY TYPE.
@@ -22,12 +22,14 @@ import {
  */
 
 /**
- * PRICE-GATED CATALOGUE.
+ * PRICE-GATED CATALOGUE -- PER SERVICE.
  *
- * A business is shown only the items it can actually order: those with an
- * ACTIVE, POSITIVE price in `business_price_list` for that business AND the
+ * A business is shown only the items it can actually order, and each item
+ * only with the SERVICES it can actually be ordered for: those the Super
+ * Admin has saved an ACTIVE, POSITIVE price for, for that business AND the
  * laundry type being browsed. A zero means "not on offer", not "free", and a
- * missing row means the same.
+ * missing row means the same. The full rule -- including how prices saved
+ * before per-service pricing are honoured -- is in businessServiceOffer.ts.
  *
  * The gate lives in the SQL, so an unpriced item never reaches the app —
  * filtering it in the UI would still ship the row and still leave it
@@ -49,14 +51,12 @@ export interface PriceScope {
  * EXISTS(...) rather than a JOIN: it answers "is this orderable" without
  * putting the price on the row, so no amount can leak into a response by
  * someone later adding the column to a SELECT.
+ *
+ * With a service code, "orderable FOR THAT SERVICE" -- which is what the
+ * service filter on the category and item lists means now.
  */
-const PRICED_FOR_BUSINESS = `EXISTS (
-  SELECT 1 FROM business_price_list bpl
-   WHERE bpl.item_id = i.id
-     AND bpl.business_id = ?
-     AND bpl.laundry_type = ?
-     AND bpl.is_active = true
-     AND bpl.price > 0)`;
+const pricedForBusiness = (scope: PriceScope, serviceCode: string | null = null) =>
+  offeredServiceSql(scope, 'i', serviceCode);
 
 /**
  * THE THREE BUSINESS LAUNDRY SERVICES.
@@ -126,7 +126,12 @@ interface ItemRow extends Omit<BusinessItem, 'service_types'> {
 }
 
 /** MySQL returns a SET as a comma string; the API exposes it as an array. */
-function toItem(row: ItemRow, laundryType: 'hotel' | 'guest'): BusinessItem {
+function toItem(
+  row: ItemRow,
+  laundryType: 'hotel' | 'guest',
+  /** The services the Super Admin has priced for this item. */
+  offeredCodes: string[]
+): BusinessItem {
   const { category_slug, parent_category_slug, washing_group, ...item } = row;
   return {
     ...item,
@@ -141,20 +146,28 @@ function toItem(row: ItemRow, laundryType: 'hotel' | 'guest'): BusinessItem {
     weight_kg: row.weight_kg === null ? null : Number(row.weight_kg),
     order_count: Number(row.order_count ?? 0),
     /*
-     * WHICH SERVICES THIS ITEM OFFERS.
-     *
-     * Hotel Laundry gets the mapping table verbatim, exactly as before. GUEST
-     * gets the rule instead -- towels Wash & Fold, everything else Wash &
-     * Iron plus Dry Clean where the item already allows it -- because Guest
-     * reads the CUSTOMER catalogue, whose rows say "Wash & Fold" on a blazer
-     * for reasons that belong to the customer app. See `guestServiceCodes`.
+     * WHICH SERVICES THIS ITEM OFFERS: exactly the ones the Super Admin has
+     * saved a price for, for this business and laundry type -- never all
+     * three by default. See businessServiceOffer.ts.
      */
-    service_types: serviceCodesFor(
-      laundryType,
-      washing_group,
-      (row.service_types || '').split(',').filter(Boolean)
-    ),
+    service_types: offeredCodes,
   };
+}
+
+/**
+ * Maps rows to items with their offered services, dropping any item left
+ * with none -- the SQL gate already excludes them, this keeps the two from
+ * ever disagreeing.
+ */
+async function toItems(rows: ItemRow[], scope: PriceScope): Promise<BusinessItem[]> {
+  const offered = await offeredServicesByItem(
+    scope,
+    rows.map((row) => row.id),
+    'positive'
+  );
+  return rows
+    .map((row) => toItem(row, scope.laundryType, codesOf(offered.get(String(row.id)))))
+    .filter((item) => item.service_types.length > 0);
 }
 
 export interface LaundryService {
@@ -179,17 +192,13 @@ function assertServiceType(value?: string): BusinessServiceType | undefined {
  * categories are kept in the table for historical orders but must not appear
  * in the picker.
  */
-const ITEM_COUNT_SQL = `
+const itemCountSql = (scope: PriceScope, serviceCode: string | null) => `
   (SELECT COUNT(*)
      FROM services i
      JOIN service_categories ic ON ic.id = i.category_id
     WHERE i.kind = 'ITEM' AND i.is_active = true
       AND (i.category_id = c.id OR ic.parent_id = c.id)
-      AND ${PRICED_FOR_BUSINESS}
-      AND (? IS NULL OR EXISTS (
-            SELECT 1 FROM item_service_types m
-              JOIN services st ON st.id = m.service_id
-             WHERE m.item_id = i.id AND st.code = ? AND st.is_active = true)))`;
+      AND ${pricedForBusiness(scope, serviceCode)})`;
 
 async function attachPreviews(
   categories: BusinessCategory[],
@@ -211,13 +220,9 @@ async function attachPreviews(
        JOIN service_categories ic ON ic.id = i.category_id
       WHERE i.kind = 'ITEM' AND i.is_active = true
         AND (ic.id IN (${placeholders}) OR ic.parent_id IN (${placeholders}))
-        AND ${PRICED_FOR_BUSINESS}
-        AND (? IS NULL OR EXISTS (
-              SELECT 1 FROM item_service_types m
-                JOIN services st ON st.id = m.service_id
-               WHERE m.item_id = i.id AND st.code = ? AND st.is_active = true))
+        AND ${pricedForBusiness(scope, st)}
       ORDER BY i.display_order ASC, i.name ASC`,
-    [...ids, ...ids, ...ids, scope.businessId, scope.laundryType, st, st]
+    [...ids, ...ids, ...ids]
   );
 
   const byRoot = new Map<string, string[]>();
@@ -246,16 +251,17 @@ async function getMainCategories(
     `SELECT c.id, c.name, c.slug, c.parent_id, c.image_url, c.icon_name, c.display_order,
             EXISTS(SELECT 1 FROM service_categories s
                     WHERE s.parent_id = c.id AND s.is_active = true) AS has_subcategories,
-            ${ITEM_COUNT_SQL} AS item_count
+            ${itemCountSql(scope, st)} AS item_count
        FROM service_categories c
       WHERE c.scope = ? AND c.kind = 'ITEM_CATEGORY'
         AND c.parent_id IS NULL AND c.is_active = true
         ${isGuest(scope.laundryType) ? `AND ${guestCategoryFilter('c')}` : ''}
      HAVING item_count > 0
       ORDER BY c.display_order ASC, c.name ASC`,
-    // ITEM_COUNT_SQL sits in the SELECT list, so its four parameters come
-    // before the WHERE clause's scope.
-    [scope.businessId, scope.laundryType, st, st, catalogueScope(scope.laundryType)]
+    // The item count's business, rate and service are written into the SQL
+    // by itemCountSql (validated values), so the only placeholder left is
+    // the WHERE clause's catalogue scope.
+    [catalogueScope(scope.laundryType)]
   );
 
   return attachPreviews(
@@ -285,7 +291,7 @@ async function getSubCategories(
   const result = await query<BusinessCategory>(
     `SELECT c.id, c.name, c.slug, c.parent_id, c.image_url, c.icon_name, c.display_order,
             FALSE AS has_subcategories,
-            ${ITEM_COUNT_SQL} AS item_count
+            ${itemCountSql(scope, st)} AS item_count
        FROM service_categories c
       WHERE c.scope = ? AND c.kind = 'ITEM_CATEGORY'
         AND c.parent_id = ? AND c.is_active = true
@@ -294,7 +300,7 @@ async function getSubCategories(
     // The Guest three are top-level, so the restriction is already applied by
     // `parentId` -- a sub-category can only be reached through the parent the
     // caller was shown.
-    [scope.businessId, scope.laundryType, st, st, catalogueScope(scope.laundryType), parentId]
+    [catalogueScope(scope.laundryType), parentId]
   );
 
   return attachPreviews(
@@ -381,11 +387,7 @@ async function getItemsByCategory(
      WHERE i.scope = ? AND i.kind = 'ITEM' AND i.is_active = true
        AND (i.category_id = ? OR c.parent_id = ?)
        ${isGuest(scope.laundryType) ? `AND ${guestCategoryFilter('c', 'p')}` : ''}
-       AND ${PRICED_FOR_BUSINESS}
-       AND (? IS NULL OR EXISTS (
-             SELECT 1 FROM item_service_types m
-               JOIN services st ON st.id = m.service_id
-              WHERE m.item_id = i.id AND st.code = ? AND st.is_active = true))
+       AND ${pricedForBusiness(scope, st)}
      ORDER BY ${FREQUENT_FIRST}, i.display_order ASC, i.name ASC`,
     // The leading businessId belongs to ORDER_FREQUENCY inside ITEM_SELECT,
     // which is why it comes before the WHERE clause's own parameters.
@@ -394,13 +396,9 @@ async function getItemsByCategory(
       catalogueScope(scope.laundryType),
       categoryId,
       categoryId,
-      scope.businessId,
-      scope.laundryType,
-      st,
-      st,
     ]
   );
-  return result.rows.map((row) => toItem(row, scope.laundryType));
+  return toItems(result.rows, scope);
 }
 
 async function searchItems(params: {
@@ -414,15 +412,15 @@ async function searchItems(params: {
     `i.scope = ?`,
     `i.kind = 'ITEM'`,
     `i.is_active = true`,
-    PRICED_FOR_BUSINESS,
+    // Orderable for at least one priced service -- or, when a service filter
+    // was asked for, for THAT one.
+    pricedForBusiness(params.scope, serviceType ?? null),
   ];
   // ORDER_FREQUENCY's businessId first, then the catalogue scope this
-  // laundry type reads, then PRICED_FOR_BUSINESS's pair.
+  // laundry type reads. The price gate carries its own (validated) values.
   const values: unknown[] = [
     params.scope.businessId,
     catalogueScope(params.scope.laundryType),
-    params.scope.businessId,
-    params.scope.laundryType,
   ];
 
   // Guest Laundry offers three of the customer categories and nothing else,
@@ -449,12 +447,6 @@ async function searchItems(params: {
       values.push(pattern, pattern, pattern, pattern);
     }
   }
-  if (serviceType) {
-    conditions.push(`EXISTS (SELECT 1 FROM item_service_types m
-                               JOIN services st ON st.id = m.service_id
-                              WHERE m.item_id = i.id AND st.code = ? AND st.is_active = true)`);
-    values.push(serviceType);
-  }
 
   const result = await query<ItemRow>(
     `${ITEM_SELECT}
@@ -463,7 +455,7 @@ async function searchItems(params: {
      LIMIT 200`,
     values
   );
-  return result.rows.map((row) => toItem(row, params.scope.laundryType));
+  return toItems(result.rows, params.scope);
 }
 
 /**

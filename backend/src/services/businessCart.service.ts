@@ -5,8 +5,8 @@ import {
   catalogueScope,
   guestCategoryFilter,
   isGuest,
-  serviceCodesFor,
 } from './guestCatalogue';
+import { codesOf, offeredServicesByItem } from './businessServiceOffer';
 
 export type LaundryType = 'hotel' | 'guest';
 export type OrderType = 'standard' | 'quick';
@@ -52,38 +52,36 @@ const ORDER_TYPES = ['standard', 'quick'];
  *   wash_iron   Wash & Iron   everything that is not a towel
  *   dry_clean   Dry Clean     everything that is not a towel
  *
- * Which of them an ITEM may be ordered for is NOT decided here — it is
- * `item_service_types` in the database, and a towel is a row with
- * `services.washing_group = 'TOWEL'`. This list only says which codes exist
- * at all, so a request naming something else is refused rather than stored.
- *
- * A towel therefore never offers Dry Clean, because no such mapping row
- * exists — not because this list forbids it.
+ * Which of them an ITEM may be ordered for is NOT decided here — it is the
+ * prices the Super Admin has saved for this business, per service (see
+ * businessServiceOffer.ts). This list only says which codes exist at all, so
+ * a request naming something else is refused rather than stored.
  */
 const SERVICE_TYPES = ['wash_fold', 'wash_iron', 'dry_clean'];
 
-type CartItemRow = Omit<BusinessCartItem, 'available_service_types'> & {
-  available_service_codes: string | null;
-  /** 'TOWEL' for a towel. Used only by the Guest service rule. */
-  washing_group: string | null;
-};
+type CartItemRow = Omit<BusinessCartItem, 'available_service_types'>;
 
-function toCartItem(row: CartItemRow, laundryType: LaundryType | null): BusinessCartItem {
-  const { available_service_codes, washing_group, ...item } = row;
+function toCartItem(row: CartItemRow, offeredCodes: string[]): BusinessCartItem {
   return {
-    ...item,
+    ...row,
     /*
-     * The chips the Cart offers for switching a line's service. Hotel gets
-     * the mapping table verbatim; GUEST gets the rule, so the Cart offers
-     * exactly what the Items page offered and what `resolveItemServiceId`
-     * will accept. See `guestServiceCodes`.
+     * The chips the Cart offers for switching a line's service: exactly the
+     * services the Super Admin has priced for this item, for this business
+     * and laundry type -- what the Items page offered and what
+     * `resolveItemServiceId` will accept.
      */
-    available_service_types: serviceCodesFor(
-      laundryType,
-      washing_group,
-      available_service_codes ? available_service_codes.split(',') : []
-    ),
+    available_service_types: offeredCodes,
   };
+}
+
+/** The business a business user belongs to, or null. */
+async function businessIdOf(businessUserId: string): Promise<string | null> {
+  const owner = await query<{ business_id: string | null }>(
+    `SELECT business_id FROM business_users WHERE id = ?`,
+    [businessUserId]
+  );
+  const businessId = owner.rows[0]?.business_id;
+  return businessId === null || businessId === undefined ? null : String(businessId);
 }
 
 async function getOrCreateCartId(businessUserId: string): Promise<string> {
@@ -123,14 +121,7 @@ async function getCart(businessUserId: string): Promise<BusinessCart> {
             s.category_id, c.name AS category_name, s.image_url, s.unit, ci.quantity,
             s.weight_kg, s.weight_unit,
             ROUND(COALESCE(s.weight_kg, 0) * ci.quantity, 3) AS total_weight_kg,
-            st.code AS service_type, st.name AS service_name,
-            -- Read only for the Guest service rule; toCartItem strips it.
-            s.washing_group,
-            (SELECT GROUP_CONCAT(a.code ORDER BY a.display_order ASC, a.name ASC)
-               FROM item_service_types m
-               JOIN services a ON a.id = m.service_id
-              WHERE m.item_id = s.id AND a.kind = 'SERVICE_TYPE' AND a.is_active = true
-            ) AS available_service_codes
+            st.code AS service_type, st.name AS service_name
      FROM cart_items ci
      JOIN services s ON s.id = ci.service_id
      JOIN service_categories c ON c.id = s.category_id
@@ -140,7 +131,19 @@ async function getCart(businessUserId: string): Promise<BusinessCart> {
     [cart.id]
   );
 
-  const items = itemsResult.rows.map((row) => toCartItem(row, cart.laundry_type));
+  // Null laundry type reads as Hotel -- the same default `priceScope` and
+  // `addItem` apply.
+  const businessId = await businessIdOf(businessUserId);
+  const offered = businessId
+    ? await offeredServicesByItem(
+        { businessId, laundryType: cart.laundry_type ?? 'hotel' },
+        itemsResult.rows.map((row) => row.item_id),
+        'positive'
+      )
+    : new Map();
+  const items = itemsResult.rows.map((row) =>
+    toCartItem(row, codesOf(offered.get(String(row.item_id))))
+  );
   // Total order weight = SUM(item weight x quantity).
   const totalWeight = items.reduce((sum, item) => sum + Number(item.total_weight_kg || 0), 0);
 
@@ -156,80 +159,39 @@ function validateContext(laundryType?: string, orderType?: string) {
   }
 }
 
-/** The services an item can be given, in catalogue order. */
-async function getSupportedServices(itemId: string): Promise<Array<{ id: string; code: string }>> {
-  const result = await query<{ id: string; code: string }>(
-    `SELECT st.id, st.code
-     FROM item_service_types m
-     JOIN services st ON st.id = m.service_id
-     WHERE m.item_id = ? AND st.kind = 'SERVICE_TYPE' AND st.is_active = true
-     ORDER BY st.display_order ASC, st.name ASC`,
-    [itemId]
-  );
-  return result.rows;
-}
-
 /**
  * Resolves the service a cart line carries from the code the user chose for
  * that item.
  *
- * The choice must be one the item actually offers — a Dry Clean only carpet
- * can never end up on a Wash & Iron line. There is no fallback: a service is
- * always chosen explicitly, per item.
+ * The choice must be one the Super Admin has PRICED for this item, for this
+ * business and laundry type -- an item with only a Wash & Iron price can
+ * never end up on a Dry Clean line. There is no fallback: a service is always
+ * chosen explicitly, per item. See businessServiceOffer.ts for the rule.
  *
- * WHAT "OFFERS" MEANS DEPENDS ON THE LAUNDRY TYPE. Hotel Laundry reads the
- * `item_service_types` mapping, exactly as it always has. GUEST applies the
- * Guest rule over that mapping — towels Wash & Fold, everything else Wash &
- * Iron plus Dry Clean where the item allows it — so the cart accepts exactly
- * what the Guest catalogue offered. Without this the two would disagree: the
- * Items page would show Wash & Iron and the cart would refuse it, because
- * only 6 of the 59 Guest items have a Wash & Iron mapping row.
- *
- * The service ids are the same three rows either way, so a Guest line stores
- * the id every other part of the system already uses.
+ * Null laundry type reads as Hotel, the same default `priceScope` applies.
  */
 async function resolveItemServiceId(
+  businessUserId: string,
   itemId: string,
   requestedCode: string,
   laundryType?: string | null
 ): Promise<string> {
-  const supported = await getSupportedServices(itemId);
-
-  if (!isGuest(laundryType)) {
-    const match = supported.find((service) => service.code === requestedCode);
-    if (!match) {
-      throw new AppError('This item is not available for the selected service', 400);
-    }
-    return match.id;
-  }
-
-  const item = await query<{ washing_group: string | null }>(
-    `SELECT washing_group FROM services WHERE id = ?`,
-    [itemId]
-  );
-  const allowed = serviceCodesFor(
-    'guest',
-    item.rows[0]?.washing_group ?? null,
-    supported.map((service) => service.code)
-  );
-  if (!allowed.includes(requestedCode)) {
+  const businessId = await businessIdOf(businessUserId);
+  if (!businessId) {
     throw new AppError('This item is not available for the selected service', 400);
   }
-
-  /*
-   * Read from `services` by code rather than from the mapping: the rule may
-   * offer Wash & Iron on an item that has no mapping row for it, and that is
-   * the whole reason the rule exists.
-   */
-  const service = await query<{ id: string }>(
-    `SELECT id FROM services WHERE code = ? AND kind = 'SERVICE_TYPE' AND is_active = true LIMIT 1`,
-    [requestedCode]
+  const offered = await offeredServicesByItem(
+    { businessId, laundryType: laundryType ?? 'hotel' },
+    [itemId],
+    'positive'
   );
-  const serviceId = service.rows[0]?.id;
-  if (!serviceId) {
+  const match = (offered.get(String(itemId)) || []).find(
+    (service) => service.code === requestedCode
+  );
+  if (!match) {
     throw new AppError('This item is not available for the selected service', 400);
   }
-  return String(serviceId);
+  return match.service_id;
 }
 
 /**
@@ -302,13 +264,16 @@ async function addItem(
   // quantity and re-states the service that was asked for.
   // The cart's OWN laundry type decides which rule applies — the same value
   // the catalogue check above used, so the two cannot disagree.
-  const lineServiceId = await resolveItemServiceId(itemId, itemServiceType, laundryType);
+  const lineServiceId = await resolveItemServiceId(
+    businessUserId,
+    itemId,
+    itemServiceType,
+    laundryType
+  );
 
   // price_at_add is a staging value only. It is filled from this
-  // business's own price list at the cart's laundry type where one
-  // exists, and left at 0 otherwise -- an item can still be put in the
-  // cart before Hotel/Guest is chosen or before its price is configured.
-  // Nothing bills from it: createOrder resolves the price again from
+  // business's own price list at the cart's laundry type for the line's
+  // service (the check above guarantees one exists). Nothing bills from it: createOrder resolves the price again from
   // business_price_list for the type the order is placed at, and refuses
   // the order if it is missing. The business app never sees this column.
   const owner = await query<{ business_id: string }>(
@@ -480,6 +445,7 @@ async function updateItemQuantity(
   if (itemServiceType !== undefined) {
     // Rejects a service the item does not support.
     const nextServiceId = await resolveItemServiceId(
+      businessUserId,
       line.service_id,
       itemServiceType,
       line.laundry_type

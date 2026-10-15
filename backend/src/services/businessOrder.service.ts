@@ -11,6 +11,7 @@ import { generateGarmentsForOrder } from './garment.service';
 import { OrderSchedule, resolveDeliverySchedule } from './pickupSlot.service';
 import { pickupAddressOf, OrderPickupAddress } from './manualAddress.service';
 import { resolveBusinessPrices, priceKey } from './priceList.service';
+import { offeredServicesByItem } from './businessServiceOffer';
 import { normaliseMobileOrNull } from './businessContact.service';
 import { catalogueScope, guestCategoryFilter, isGuest } from './guestCatalogue';
 import { buildInvoice } from './gstInvoice.service';
@@ -26,7 +27,8 @@ const LAUNDRY_TYPE_CODE: Record<string, string> = { hotel: 'H', guest: 'G' };
  * This gate is what puts the chosen service ON THE ORDER: a cart line whose
  * code is not here is refused before the order is created, so `wash_fold` had
  * to be added or a towel could be added to a basket and never checked out.
- * Which service each ITEM may use is `item_service_types`, not this list.
+ * Which service each ITEM may use is the Super Admin's saved per-service
+ * prices for the business (businessServiceOffer.ts), not this list.
  */
 const VALID_SERVICE_TYPES = ['wash_fold', 'wash_iron', 'dry_clean'];
 
@@ -405,7 +407,11 @@ async function createOrder(
       itemId: String(item.service_id),
       serviceId: item.laundry_service_id ? String(item.laundry_service_id) : null,
     })),
-    cart.laundry_type
+    cart.laundry_type,
+    // Only a service the Super Admin has priced for this business can be
+    // ordered -- re-checked here, so a cart filled before a price was removed
+    // cannot slip through. The error names the item, as before.
+    { offeredOnly: true }
   );
   // QUICK ORDER IS CHARGED AT DOUBLE THE STANDARD RATE.
   //
@@ -1339,32 +1345,60 @@ async function repeatOrder(
     }
   }
 
-  // Each repeated line needs its own service, since the Cart requires one per
-  // item. The order's service is reused where the item supports it; failing
-  // that an item with a single service takes it, and anything else is left
-  // for the user to choose in the Cart.
-  const repeatIds = usableItems.map((item) => String(item.service_id));
-  const supportedResult = await query<{ item_id: string; service_id: string }>(
-    `SELECT m.item_id, m.service_id
-     FROM item_service_types m
-     JOIN services st ON st.id = m.service_id
-     WHERE m.item_id IN (${repeatIds.map(() => '?').join(', ')})
-       AND st.kind = 'SERVICE_TYPE' AND st.is_active = true
-     ORDER BY st.display_order ASC, st.name ASC`,
-    repeatIds
+  /*
+   * Each repeated line needs its own service, since the Cart requires one per
+   * item -- and only a service the Super Admin has PRICED for this business
+   * at this laundry type (businessServiceOffer.ts). Preference: the service
+   * the line itself was ordered for, then the order-wide one, then the item's
+   * only priced service; otherwise the Cart asks. An item with no priced
+   * service left is skipped, like a retired one.
+   */
+  const owner = await query<{ business_id: string | null }>(
+    `SELECT business_id FROM business_users WHERE id = ?`,
+    [businessUserId]
   );
-  const supportedByItem = new Map<string, string[]>();
-  for (const row of supportedResult.rows) {
-    const list = supportedByItem.get(String(row.item_id)) || [];
-    list.push(String(row.service_id));
-    supportedByItem.set(String(row.item_id), list);
+  const ownerBusinessId = owner.rows[0]?.business_id;
+  const offeredByItem = ownerBusinessId
+    ? await offeredServicesByItem(
+        { businessId: String(ownerBusinessId), laundryType: order.laundry_type },
+        usableItems.map((item) => String(item.service_id)),
+        'positive'
+      )
+    : new Map();
+  const lineServiceRows = await query<{ id: string; laundry_service_id: string | null }>(
+    `SELECT id, laundry_service_id FROM order_items WHERE order_id = ?`,
+    [order.id]
+  );
+  const originalServiceOf = new Map<string, string | null>();
+  for (const row of lineServiceRows.rows) {
+    originalServiceOf.set(
+      String(row.id),
+      row.laundry_service_id === null || row.laundry_service_id === undefined
+        ? null
+        : String(row.laundry_service_id)
+    );
   }
-  const lineServiceFor = (itemId: string): string | null => {
-    const supported = supportedByItem.get(String(itemId)) || [];
-    if (supported.length === 0) return null;
-    if (serviceId && supported.includes(String(serviceId))) return String(serviceId);
-    return supported.length === 1 ? supported[0] : null;
+  const offeredFor = (itemId: string) => offeredByItem.get(String(itemId)) || [];
+  const lineServiceFor = (line: { id?: unknown; service_id?: unknown }): string | null => {
+    const offered = offeredFor(String(line.service_id));
+    if (offered.length === 0) return null;
+    const ids = offered.map((service: { service_id: string }) => service.service_id);
+    const original = originalServiceOf.get(String(line.id)) ?? null;
+    if (original && ids.includes(original)) return original;
+    if (serviceId && ids.includes(String(serviceId))) return String(serviceId);
+    return ids.length === 1 ? ids[0] : null;
   };
+  const stagedPriceFor = (itemId: string, lineServiceId: string | null): number => {
+    if (!lineServiceId) return 0;
+    const match = offeredFor(itemId).find(
+      (service: { service_id: string }) => service.service_id === lineServiceId
+    );
+    return match ? Number(match.price) : 0;
+  };
+  const repeatable = usableItems.filter((item) => offeredFor(String(item.service_id)).length > 0);
+  if (repeatable.length === 0) {
+    throw new AppError('None of the items in this order are available anymore', 400);
+  }
 
   const connection = await getClient();
   try {
@@ -1391,16 +1425,14 @@ async function repeatOrder(
       [order.laundry_type, order.order_type, serviceType, serviceId, cartId]
     );
 
-    for (const item of usableItems) {
+    for (const item of repeatable) {
+      const lineServiceId = lineServiceFor(item);
       await connection.execute(
         // price_at_add is staging only -- the order is priced from
-        // business_price_list when it is placed, so a line that has no
-        // configured price yet is held at 0 rather than refused here.
+        // business_price_list when it is placed. A line whose service is
+        // left for the Cart to ask is held at 0.
         `INSERT INTO cart_items (cart_id, service_id, laundry_service_id, quantity, price_at_add)
-         VALUES (?, ?, ?, ?, COALESCE(
-           (SELECT bpl.price FROM business_price_list bpl
-             WHERE bpl.item_id = ? AND bpl.is_active = true
-               AND bpl.business_id = (SELECT business_id FROM business_users WHERE id = ?)), 0))
+         VALUES (?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            quantity = quantity + VALUES(quantity),
            laundry_service_id = COALESCE(VALUES(laundry_service_id), laundry_service_id),
@@ -1417,7 +1449,13 @@ async function repeatOrder(
          * Identical to `item.quantity` for any order with no adjustment,
          * which is almost all of them.
          */
-        [cartId, item.service_id, lineServiceFor(item.service_id!), item.original_quantity, item.service_id, businessUserId]
+        [
+          cartId,
+          item.service_id,
+          lineServiceId,
+          item.original_quantity,
+          stagedPriceFor(String(item.service_id), lineServiceId),
+        ]
       );
     }
 
@@ -1427,7 +1465,7 @@ async function repeatOrder(
     );
     // The cart is returned so the client can show the repeated items straight
     // away instead of relying on a follow-up fetch.
-    return { item_count: usableItems.length, cart: await getCart(businessUserId) };
+    return { item_count: repeatable.length, cart: await getCart(businessUserId) };
   } catch (error) {
     await connection.rollback();
     logger.error('[BusinessOrderService] repeatOrder transaction failed:', error);

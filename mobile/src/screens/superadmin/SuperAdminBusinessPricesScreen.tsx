@@ -592,7 +592,6 @@ export function BusinessPriceModal({
     () => serviceOptions.filter((s) => !takenServices.includes(s.id)),
     [serviceOptions, takenServices]
   );
-  const baseRateTaken = takenServices.includes('base');
 
   /*
    * KEEP THE SELECTION ON SOMETHING THAT CAN BE SAVED.
@@ -603,13 +602,16 @@ export function BusinessPriceModal({
    * first service still available.
    */
   React.useEffect(() => {
-    if (!visible || row?.id) return;
-    if (serviceId === '' && baseRateTaken) {
+    if (!visible || row) return;
+    /*
+     * PER-SERVICE PRICING: a new price is always for ONE service -- Wash &
+     * Fold, Wash & Iron or Dry Clean -- so the selection starts on the first
+     * service this item has no price for yet, never on "All services".
+     */
+    if (serviceId === '' || takenServices.includes(serviceId)) {
       setServiceId(availableServiceOptions[0]?.id ?? '');
-    } else if (serviceId !== '' && takenServices.includes(serviceId)) {
-      setServiceId(baseRateTaken ? availableServiceOptions[0]?.id ?? '' : '');
     }
-  }, [visible, row?.id, serviceId, baseRateTaken, takenServices, availableServiceOptions]);
+  }, [visible, row, serviceId, takenServices, availableServiceOptions]);
 
   /*
    * The dropdown is shown only for an item offered for MORE THAN ONE service.
@@ -618,12 +620,18 @@ export function BusinessPriceModal({
    * does not exist. This is what keeps single-service items behaving exactly
    * as they did before per-service pricing.
    */
-  const showServicePicker = serviceOptions.length > 1;
+  // Always shown: every price names its service, so even a single choice is
+  // stated rather than implied.
+  const showServicePicker = serviceOptions.length > 0;
 
   const save = async () => {
     if (!businessId) return;
     const itemId = row ? row.item_id : pickedItemId;
     if (!itemId) return;
+    if (!row?.id && !(row ? row.service_id : serviceId)) {
+      setError('Choose the service this price is for: Wash & Fold, Wash & Iron or Dry Clean.');
+      return;
+    }
 
     setBusy(true);
     setError('');
@@ -760,16 +768,7 @@ export function BusinessPriceModal({
                   </View>
                 ) : (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs }}>
-                    {/* The base rate first: it is the default and the one
-                        most items want. Left out once the item already has
-                        one, since a second would only be refused. */}
-                    {!baseRateTaken && (
-                      <ServiceChip
-                        label="All services"
-                        on={serviceId === ''}
-                        onPress={() => setServiceId('')}
-                      />
-                    )}
+                    {/* One chip per service still without a price. */}
                     {availableServiceOptions.map((s) => (
                       <ServiceChip
                         key={s.id}
@@ -784,12 +783,12 @@ export function BusinessPriceModal({
                   {row
                     ? row.service_id
                       ? `This rate applies only to ${row.service_label}. The item's other services are priced on their own lines.`
-                      : 'This rate applies to every service this item is offered for.'
+                      : "This is the item's old single rate. It covers only the services this item was offered for before per-service pricing."
                     : serviceId === ''
-                      ? 'This rate applies to every service this item is offered for, unless that service has its own rate.'
-                      : `This rate applies only to ${
+                      ? 'Every service of this item already has a price. Edit it from its line instead.'
+                      : `Business users can order this item for ${
                           serviceOptions.find((s) => s.id === serviceId)?.name ?? 'the chosen service'
-                        }.`}
+                        } at this price. Services left without a price are not offered.`}
                 </Text>
               </>
             )}

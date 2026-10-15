@@ -813,7 +813,15 @@ export async function previewBusinessPriceUpload(
     }
 
     let serviceId: string | null = null;
-    if (!ALL_SERVICES_ALIASES.includes(normalise(result.service_type))) {
+    /*
+     * PER-SERVICE PRICING: a new price is always for one service. Only an
+     * existing "All services" line (matched above) may still be updated.
+     */
+    if (ALL_SERVICES_ALIASES.includes(normalise(result.service_type))) {
+      fail(result, 'Service Type is required: Wash & Fold, Wash & Iron or Dry Clean');
+      continue;
+    }
+    if (result.service_type !== '') {
       const service = services.find(
         (candidate) => normalise(candidate.name) === normalise(result.service_type)
           || normalise(candidate.code) === normalise(result.service_type)

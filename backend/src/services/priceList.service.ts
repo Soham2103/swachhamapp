@@ -1,6 +1,7 @@
 import { query } from '../config/database';
 import { AppError } from '../utils/appError';
 import { logger } from '../utils/logger';
+import { legacyCoverageSql, offeredServicesByItem } from './businessServiceOffer';
 import {
   catalogueScope,
   categoryLabel,
@@ -462,7 +463,20 @@ export interface PriceableLine {
 async function resolveBusinessPrices(
   businessId: string,
   lines: PriceableLine[],
-  laundryTypeInput: unknown
+  laundryTypeInput: unknown,
+  options: {
+    /**
+     * BUSINESS ORDERS ONLY: price a line strictly by the services the Super
+     * Admin has configured for this business (businessServiceOffer.ts), so an
+     * order can never be placed for a service whose price is unset -- even
+     * from a cart filled before that price was removed. Lines with no service
+     * still use the item's base rate.
+     *
+     * Off by default, so the office-side imports (walking orders, direct
+     * entry) keep the precedence they have always billed by.
+     */
+    offeredOnly?: boolean;
+  } = {}
 ): Promise<Map<string, number>> {
   // The laundry type is not optional here: it is half of the key. An
   // order that has not said which rate it is being placed at cannot be
@@ -522,10 +536,33 @@ async function resolveBusinessPrices(
       exact.set(priceKey(itemId, String(row.service_id)), Number(row.price));
     }
   }
-  for (const line of wanted.values()) {
-    const key = priceKey(line.itemId, line.serviceId);
-    const price = exact.has(key) ? exact.get(key)! : fallback.get(line.itemId);
-    if (price !== undefined) prices.set(key, price);
+  if (options.offeredOnly) {
+    // 'any': an active zero bills as it always has. The catalogue and cart
+    // already refuse to offer a zero, so this only matters for a price that
+    // changed after the line went into the cart.
+    const offered = await offeredServicesByItem(
+      { businessId: String(businessId), laundryType },
+      ids,
+      'any'
+    );
+    for (const line of wanted.values()) {
+      const key = priceKey(line.itemId, line.serviceId);
+      if (!line.serviceId) {
+        const base = fallback.get(line.itemId);
+        if (base !== undefined) prices.set(key, base);
+        continue;
+      }
+      const match = (offered.get(line.itemId) || []).find(
+        (service) => service.service_id === String(line.serviceId)
+      );
+      if (match) prices.set(key, match.price);
+    }
+  } else {
+    for (const line of wanted.values()) {
+      const key = priceKey(line.itemId, line.serviceId);
+      const price = exact.has(key) ? exact.get(key)! : fallback.get(line.itemId);
+      if (price !== undefined) prices.set(key, price);
+    }
   }
 
   const missingKeys = Array.from(wanted.values()).filter(
@@ -585,6 +622,20 @@ async function lookupBusinessPrice(
   // not have had Hotel/Guest chosen yet.
   const laundryType = parseOptionalLaundryType(laundryTypeInput);
   if (!laundryType) return null;
+
+  // A line for a named service stages exactly what createOrder will bill it
+  // at: the Super Admin's configured price for that service, or nothing.
+  if (serviceId) {
+    const offered = await offeredServicesByItem(
+      { businessId: String(businessId), laundryType },
+      [String(itemId)],
+      'any'
+    );
+    const match = (offered.get(String(itemId)) || []).find(
+      (service) => service.service_id === String(serviceId)
+    );
+    return match ? match.price : null;
+  }
 
   /*
    * The service's own row first, the item's fallback second — the same
@@ -682,8 +733,21 @@ const GUEST_SERVICE_TYPES_EXPR = `
                 AND ${guestServiceMatch('gst')}
             )`;
 
+/*
+ * EVERY SERVICE IS PRICEABLE AT BOTH RATES (per-service pricing).
+ *
+ * The Super Admin sets Wash & Fold, Wash & Iron and Dry Clean separately for
+ * every item, at Hotel AND Guest, and any of them may be left unset. What a
+ * business can then ORDER is decided by those saved prices alone -- see
+ * businessServiceOffer.ts -- so the "priceable, not orderable" gap described
+ * above no longer exists: a price saved here is exactly what makes the
+ * service orderable.
+ *
+ * With a laundry type (a business price list or its item picker): all three.
+ * Without one (the CUSTOMER price list): the mapping table, unchanged.
+ */
 function serviceTypesSelect(laundryType?: LaundryType | string | null): string {
-  return isGuest(laundryType)
+  return laundryType === 'hotel' || laundryType === 'guest'
     ? `${GUEST_SERVICE_TYPES_EXPR} AS service_types`
     : SERVICE_TYPES_SELECT;
 }
@@ -694,11 +758,11 @@ function serviceTypesSelect(laundryType?: LaundryType | string | null): string {
  * row carries its own `laundry_type`, and it is that row's rate which decides
  * which services its item is offered for.
  */
-function serviceTypesSelectFromColumn(laundryColumn: string): string {
-  return `CASE WHEN ${laundryColumn} = 'guest'
-                    THEN ${GUEST_SERVICE_TYPES_EXPR}
-                    ELSE ${MAPPED_SERVICE_TYPES_EXPR}
-               END AS service_types`;
+function serviceTypesSelectFromColumn(_laundryColumn: string): string {
+  // Both rates now offer every service (see serviceTypesSelect), so the
+  // column no longer changes the answer. Kept as a function so the single
+  // stored-row select reads the same as before.
+  return `${GUEST_SERVICE_TYPES_EXPR} AS service_types`;
 }
 
 /**
@@ -713,20 +777,13 @@ function serviceTypesSelectFromColumn(laundryColumn: string): string {
  * item with no services at all still produces exactly one line — which is
  * what keeps its base rate on screen and editable.
  */
-function serviceLineJoin(laundryType: LaundryType): string {
-  if (isGuest(laundryType)) {
-    return `
+function serviceLineJoin(_laundryType: LaundryType): string {
+  // Per-service pricing: one line per service for EVERY item at BOTH rates,
+  // so Wash & Fold, Wash & Iron and Dry Clean can each be set or left unset.
+  return `
        LEFT JOIN services st
               ON st.kind = 'SERVICE_TYPE' AND st.is_active = true
              AND ${guestServiceMatch('st')}`;
-  }
-  return `
-       LEFT JOIN item_service_types m
-              ON m.item_id = i.id
-             AND EXISTS (SELECT 1 FROM services x
-                          WHERE x.id = m.service_id
-                            AND x.kind = 'SERVICE_TYPE' AND x.is_active = true)
-       LEFT JOIN services st ON st.id = m.service_id`;
 }
 
 
@@ -1261,9 +1318,11 @@ async function listBusinessPrices(
   }
   if (options.onlyConfigured) {
     // "Configured" means this SERVICE has a rate that would be charged —
-    // its own, or the item's base rate it inherits. A line billing an
-    // inherited figure is configured; one billing nothing is not.
-    conditions.push('(p.id IS NOT NULL OR base.id IS NOT NULL)');
+    // its own, or the item's old base rate where that still covers this
+    // service (businessServiceOffer.ts). One billing nothing is not.
+    conditions.push(
+      `(p.id IS NOT NULL OR (base.id IS NOT NULL AND ${legacyCoverageSql(laundryType, 'i', 'st')}))`
+    );
   }
   if (options.search) {
     conditions.push('i.name LIKE ?');
@@ -1300,7 +1359,12 @@ async function listBusinessPrices(
             p.price, p.is_active,
             i.is_active AS item_is_active,
             st.id AS service_id, st.name AS service_name,
-            base.price AS inherited_price,
+            /* The old "All services" rate is inherited ONLY by the services
+               it covered before per-service pricing -- exactly the ones a
+               business can still order at it. Anything else reads Not set. */
+            CASE WHEN base.is_active = true
+                      AND ${legacyCoverageSql(laundryType, 'i', 'st')}
+                 THEN base.price END AS inherited_price,
             -- The base row's own identity, so the extra line built for it in
             -- expandBaseRateLines can be edited and removed like any other.
             base.id AS base_price_id, base.is_active AS base_is_active,
@@ -1477,9 +1541,12 @@ async function assertServiceTypeForItem(
     throw new AppError('A valid service type is required.', 400);
   }
 
-  if (isGuest(laundryType)) {
+  if (laundryType === 'hotel' || laundryType === 'guest') {
     /*
-     * ANY ACTIVE SERVICE TYPE MAY BE PRICED AT THE GUEST RATE.
+     * ANY ACTIVE SERVICE TYPE MAY BE PRICED ON A BUSINESS PRICE LIST, at
+     * either rate (per-service pricing -- see businessServiceOffer.ts).
+     *
+     * History, for the Guest rate:
      *
      * This used to run the incoming service through `serviceCodesFor`, so a
      * non-towel could not be priced on Wash & Fold. The Guest price list now
@@ -1552,6 +1619,17 @@ async function createBusinessPrice(
    * be priced for are the ones the Guest rule offers, not the mapping table's.
    */
   const serviceId = await assertServiceTypeForItem(itemId, input.service_id, laundryType);
+  /*
+   * PER-SERVICE PRICING: every NEW price is for one service. An old
+   * "All services" row can still be edited, disabled or removed, but no new
+   * one is created -- each service's availability is its own price.
+   */
+  if (!serviceId) {
+    throw new AppError(
+      'Choose the service this price is for: Wash & Fold, Wash & Iron or Dry Clean.',
+      400
+    );
+  }
 
   // The key is (business, item, laundry type, service). The SAME item at the
   // OTHER type -- or at another service -- is a different row and is
