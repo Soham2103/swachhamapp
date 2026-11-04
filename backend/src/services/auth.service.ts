@@ -268,7 +268,8 @@ async function sendOtpInternal(mobile: string, purpose: OtpPurpose, deviceId?: s
     }
   }
 
-  const otp = reviewerOtpFor(normalizedMobile) ?? generateNumericOtp(6);
+  const reviewerOtp = reviewerOtpFor(normalizedMobile);
+  const otp = reviewerOtp ?? generateNumericOtp(6);
   const otpHash = await bcrypt.hash(otp, SALT_ROUNDS);
   const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60000);
 
@@ -281,6 +282,24 @@ async function sendOtpInternal(mobile: string, purpose: OtpPurpose, deviceId?: s
     `INSERT INTO otp_verifications (mobile_number, otp_hash, expires_at, purpose, device_id_hash) VALUES (?, ?, ?, ?, ?)`,
     [normalizedMobile, otpHash, expiresAt, purpose, deviceId ? hashDeviceId(deviceId) : null]
   );
+
+  /*
+   * NOTHING IS SENT TO A PLAY-REVIEWER NUMBER.
+   *
+   * The reviewer already has the fixed code from Play Console, so a message
+   * carries nothing they need. Sending one anyway delivered a real WhatsApp
+   * authentication message to a placeholder number on every review sign-in
+   * -- a number that may belong to a stranger who never asked for it. That
+   * is unsolicited messaging in Meta's eyes and puts the whole WhatsApp
+   * Business account at risk. The code is still stored, hashed and
+   * verified exactly as above; only the delivery is skipped.
+   */
+  if (reviewerOtp) {
+    logger.warn(
+      `[Auth] Play-reviewer number ${normalizedMobile}: fixed OTP stored, no message sent.`
+    );
+    return;
+  }
 
   // Delivery only. Everything above — the code, its hash, its expiry — is
   // unchanged; see `deliverOtp`.

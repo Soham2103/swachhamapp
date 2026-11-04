@@ -721,7 +721,13 @@ function CustomerPriceModal({
    * the operator cannot act on.
    */
   const serviceOptions = React.useMemo(
-    () => allServices.filter((s) => itemServiceCodes.includes(s.code)),
+    // Per-service pricing: every item can be priced for all three services.
+    // The item's codes are used only when present (the server sends all
+    // three); otherwise every active service is offered.
+    () =>
+      itemServiceCodes.length > 0
+        ? allServices.filter((s) => itemServiceCodes.includes(s.code))
+        : allServices,
     [allServices, itemServiceCodes]
   );
 
@@ -735,7 +741,6 @@ function CustomerPriceModal({
     () => serviceOptions.filter((s) => !takenServices.includes(s.id)),
     [serviceOptions, takenServices]
   );
-  const baseRateTaken = takenServices.includes('base');
 
   /*
    * KEEP THE SELECTION ON SOMETHING THAT CAN BE SAVED.
@@ -746,12 +751,12 @@ function CustomerPriceModal({
    */
   React.useEffect(() => {
     if (!target || row) return;
-    if (serviceId === '' && baseRateTaken) {
+    // A new price is always for ONE service: start on the first service this
+    // item has no price for yet, never on "All services".
+    if (serviceId === '' || takenServices.includes(serviceId)) {
       setServiceId(availableServiceOptions[0]?.id ?? '');
-    } else if (serviceId !== '' && takenServices.includes(serviceId)) {
-      setServiceId(baseRateTaken ? availableServiceOptions[0]?.id ?? '' : '');
     }
-  }, [target, row, serviceId, baseRateTaken, takenServices, availableServiceOptions]);
+  }, [target, row, serviceId, takenServices, availableServiceOptions]);
 
   /*
    * Shown only for an item offered for MORE THAN ONE service. An item with a
@@ -759,9 +764,15 @@ function CustomerPriceModal({
    * is offered for, and a one-option field would imply a decision that does
    * not exist. Single-service items therefore behave exactly as before.
    */
-  const showServicePicker = serviceOptions.length > 1;
+  // Always shown: every price names its service (Wash & Fold, Wash & Iron or
+  // Dry Clean), and customers are offered only the services priced here.
+  const showServicePicker = serviceOptions.length > 0;
 
   const save = async () => {
+    if (!row && serviceId === '') {
+      setError('Choose the service this price is for: Wash & Fold, Wash & Iron or Dry Clean.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -774,9 +785,7 @@ function CustomerPriceModal({
       } else {
         await superAdminApi.createCustomerPrice({
           item_id: itemId,
-          // Null is "every service", which is what a single-service item and
-          // the default both mean.
-          service_id: serviceId === '' ? null : serviceId,
+          service_id: serviceId,
           customer_price: price,
           original_price: original === '' ? null : original,
           is_active: active,
@@ -864,16 +873,7 @@ function CustomerPriceModal({
                   </View>
                 ) : (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs }}>
-                    {/* The all-services rate first: it is the default and what
-                        most items want. Left out once the item has one, since
-                        a second would only be refused. */}
-                    {!baseRateTaken && (
-                      <ServiceChip
-                        label="All services"
-                        on={serviceId === ''}
-                        onPress={() => setServiceId('')}
-                      />
-                    )}
+                    {/* One chip per service still without a price. */}
                     {availableServiceOptions.map((service) => (
                       <ServiceChip
                         key={service.id}
@@ -888,13 +888,13 @@ function CustomerPriceModal({
                   {row
                     ? row.service_id
                       ? `This price applies only to ${row.service_label}. The item's other services are priced on their own rows.`
-                      : 'This price applies to every service this item is offered for.'
+                      : "This is the item's old single price. It covers only the services this item was mapped to before per-service pricing."
                     : serviceId === ''
-                      ? 'This price applies to every service this item is offered for, unless that service has its own.'
-                      : `This price applies only to ${
+                      ? 'Every service of this item already has a price. Edit it from its row instead.'
+                      : `Customers can order this item for ${
                           serviceOptions.find((service) => service.id === serviceId)?.name ??
                           'the chosen service'
-                        }.`}
+                        } at this price. Services left without a price are not offered.`}
                 </Text>
               </>
             )}
