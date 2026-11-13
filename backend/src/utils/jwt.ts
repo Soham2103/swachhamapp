@@ -105,6 +105,13 @@ export interface PreAuthPayload {
    * Absent for staff sign-ins, which are bound to `userId` instead.
    */
   businessId?: string;
+  /**
+   * False when this token was issued by the password-first sign-in
+   * (`/signin/start`), i.e. WITHOUT an OTP. `mobile` is then only the number
+   * that was typed, not a proven one; the password is the whole credential.
+   * Absent (treated as true) on every token minted after an OTP.
+   */
+  otpVerified?: boolean;
   purpose: 'SUPER_ADMIN_LOGIN';
 }
 

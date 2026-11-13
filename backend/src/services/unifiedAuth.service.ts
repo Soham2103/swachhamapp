@@ -513,6 +513,89 @@ async function verifyBusinessSignInOtp(
   };
 }
 
+/* ===================================================================
+ * PASSWORD-FIRST SIGN-IN  --  business and staff skip the OTP
+ * ===================================================================
+ *
+ * WHY. Every business and staff account (business, super admin, admin,
+ * manager, sorter, rider) already has a password, and the password step is
+ * what actually signs them in. Sending them a WhatsApp OTP first added a
+ * second factor that depends on Meta delivering the message -- and when the
+ * WhatsApp account is unavailable, nobody with a password could sign in at
+ * all. So for these accounts the number now goes straight to the password
+ * step. Customers have no password: for them the OTP is still the credential
+ * and nothing about their sign-in changes.
+ *
+ * WHAT IS GIVEN AWAY WITHOUT AN OTP, AND WHAT IS NOT.
+ *   - It is visible that a number belongs to a business or staff account
+ *     (the app opens a password screen instead of the OTP boxes). That is
+ *     the accepted cost of not sending an OTP.
+ *   - The business name and its login email are NOT returned here. The
+ *     OTP-verified path returns them as a convenience because the number has
+ *     been proven; an unproven caller gets neither.
+ *   - The password step answers every mismatch with the same "Invalid
+ *     username or password", so it cannot be used to discover which email
+ *     belongs to which business or account.
+ *   - Repeated attempts are limited by `authLimiter` on the routes.
+ *
+ * A NUMBER THAT MATCHES SEVERAL ACCOUNTS is not treated as staff here: it
+ * falls through to the OTP, where the existing "resolve downwards" rule in
+ * `resolveAfterOtp` decides, exactly as before.
+ */
+export interface SignInStartResult {
+  /** PASSWORD_REQUIRED: go to the password screen. OTP_SENT: show the OTP boxes. */
+  mode: 'PASSWORD_REQUIRED' | 'OTP_SENT';
+  role?: string;
+  preAuthToken?: string;
+}
+
+async function startSignIn(mobileInput: unknown, deviceId?: string): Promise<SignInStartResult> {
+  const mobile = normaliseMobile(mobileInput);
+
+  // A business contact number -- primary or alternative -- first, the same
+  // order `resolveAfterOtp` uses.
+  const businessTarget = await findBusinessForSignIn(mobile);
+  if (businessTarget) {
+    logger.info(
+      `[UnifiedAuth] password-first sign-in started for business ${businessTarget.business.id}`
+    );
+    return {
+      mode: 'PASSWORD_REQUIRED',
+      role: 'BUSINESS',
+      preAuthToken: generatePreAuthToken({
+        mobile,
+        userId: `business:${businessTarget.business.id}`,
+        businessId: businessTarget.business.id,
+        otpVerified: false,
+        purpose: 'SUPER_ADMIN_LOGIN',
+      }),
+    };
+  }
+
+  const accounts = await findAccounts(mobile);
+  if (accounts.length === 1 && PASSWORD_ROLES.includes(accounts[0].role)) {
+    const account = accounts[0];
+    logger.info(
+      `[UnifiedAuth] password-first sign-in started for ${account.role} ${account.source}:${account.id}`
+    );
+    return {
+      mode: 'PASSWORD_REQUIRED',
+      role: account.role,
+      preAuthToken: generatePreAuthToken({
+        mobile,
+        userId: `${account.source}:${account.id}`,
+        businessId: account.businessId,
+        otpVerified: false,
+        purpose: 'SUPER_ADMIN_LOGIN',
+      }),
+    };
+  }
+
+  // Customers, new numbers and ambiguous numbers: the OTP, unchanged.
+  await sendEntryOtp(mobile, deviceId);
+  return { mode: 'OTP_SENT' };
+}
+
 /**
  * The password step, for the roles that need one.
  *
@@ -588,13 +671,12 @@ async function completeWithPassword(
           `[UnifiedAuth] refused: ${typed} is business ${account.business_id}, ` +
           `but the verified number belongs to business ${preAuth.businessId}`
         );
-        throw new AppError(
-          'That email does not belong to the business this mobile number is registered to.',
-          403
-        );
+        // Same answer as a wrong password: this step must not reveal which
+        // email belongs to which business (see PASSWORD-FIRST SIGN-IN).
+        throw new AppError('Invalid username or password', 401);
       }
     } else if (String(account.id) !== String(expectedId)) {
-      throw new AppError('This account does not match the verified mobile number', 401);
+      throw new AppError('Invalid username or password', 401);
     }
 
     if (!(await bcrypt.compare(password, account.password_hash))) {
@@ -643,7 +725,8 @@ async function completeWithPassword(
     throw new AppError('Invalid username or password', 401);
   }
   if (String(account.id) !== String(expectedId)) {
-    throw new AppError('This account does not match the verified mobile number', 401);
+    logger.warn(`[UnifiedAuth] refused: ${typed} is not the account the mobile number resolved to`);
+    throw new AppError('Invalid username or password', 401);
   }
   if (!(await bcrypt.compare(password, account.password_hash))) {
     throw new AppError('Invalid username or password', 401);
@@ -667,6 +750,7 @@ async function completeWithPassword(
 }
 
 export {
+  startSignIn,
   resolveAfterOtp,
   completeWithPassword,
   findAccounts,

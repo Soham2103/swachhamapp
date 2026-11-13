@@ -42,7 +42,7 @@ export default function MobileVerificationScreen({ navigation }: any) {
   const inputRefs = useRef<Array<TextInput | null>>([]);
 
   const {
-    signInSendOtp,
+    signInStart,
     signInVerifyOtp,
     resendEntryOtp,
     isLoading,
@@ -101,14 +101,32 @@ export default function MobileVerificationScreen({ navigation }: any) {
 
     try {
       setError('');
-      // One call for everybody. Which kind of account this is has not been
-      // decided yet, and does not need to be to send a code.
-      await signInSendOtp(trimmedMobile);
+      /*
+       * One call for everybody; the SERVER decides what this number is.
+       *
+       * Business and staff accounts (business, super admin, admin, manager,
+       * sorter, rider) already have a password, so they go straight to the
+       * password screen and NO OTP is sent. Customers -- and any new number --
+       * get the OTP exactly as before.
+       */
+      const result = await signInStart(trimmedMobile);
+
+      if (result.mode === 'PASSWORD_REQUIRED' && result.preAuthToken) {
+        navigation.navigate('SignInPasswordScreen', {
+          role: result.role,
+          preAuthToken: result.preAuthToken,
+          mobile: trimmedMobile,
+          // No OTP was used: the password screen must not say "verified".
+          passwordFirst: true,
+        });
+        return;
+      }
+
       setIsOtpSent(true);
       setTimer(30);
       setOtp(['', '', '', '', '', '']);
     } catch (err: any) {
-      setError(err?.message || 'Failed to send OTP.');
+      setError(err?.message || 'Unable to continue. Please try again.');
     }
   };
 
@@ -270,10 +288,10 @@ export default function MobileVerificationScreen({ navigation }: any) {
                   {isLoading ? (
                     <>
                       <ActivityIndicator size="small" color={COLORS.Surface} />
-                      <Text style={styles.verifyButtonText}>Sending...</Text>
+                      <Text style={styles.verifyButtonText}>Please wait...</Text>
                     </>
                   ) : (
-                    <Text style={styles.verifyButtonText}>Send OTP</Text>
+                    <Text style={styles.verifyButtonText}>Continue</Text>
                   )}
                 </TouchableOpacity>
               </View>

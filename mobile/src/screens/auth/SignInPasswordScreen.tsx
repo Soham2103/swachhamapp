@@ -45,6 +45,9 @@ export default function SignInPasswordScreen({ navigation, route }: any) {
   const {
     role, name, preAuthToken, mobile,
     businessName, loginEmail, contactName, isPrimaryContact,
+    // True when the number came straight here without an OTP (business and
+    // staff accounts). Nothing was "verified" then, so the copy says so.
+    passwordFirst,
   } = route.params || {};
   const { signInPassword, isLoading } = useAuthStore();
 
@@ -93,7 +96,10 @@ export default function SignInPasswordScreen({ navigation, route }: any) {
           <Text style={styles.role}>{copy.title.toUpperCase()}</Text>
           <Text style={styles.title}>{name ? 'Welcome, ' + name : 'One more step'}</Text>
           <Text style={styles.subtitle}>
-            {mobile ? mobile + ' verified. ' : ''}This account also needs a password.
+            {passwordFirst
+              ? 'Enter your ' + (role === 'BUSINESS' ? 'business email' : 'username') +
+                ' and password to sign in' + (mobile ? ' with ' + mobile : '') + '.'
+              : (mobile ? mobile + ' verified. ' : '') + 'This account also needs a password.'}
           </Text>
 
           {/* Shown only when the business path was taken. It says which

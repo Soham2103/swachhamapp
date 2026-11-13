@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import * as SecureStore from 'expo-secure-store';
 
 import authApi from '../services/authApi';
-import type { SignInResult, BusinessSignInTarget } from '../services/authApi';
+import type { SignInResult, SignInStartResult, BusinessSignInTarget } from '../services/authApi';
 import { extractErrorMessage } from '../services/api';
 import { unregisterDeviceForPush } from '../services/pushRegistration';
 import { User, LoginPayload, RegisterPayload, BusinessRegisterPayload } from '../types';
@@ -33,6 +33,8 @@ interface AuthState {
   resendEntryOtp: (mobile: string) => Promise<void>;
   
   /** Unified sign-in. One entry point; the server decides the role. */
+  /** Step 1: business/staff go straight to the password; others get an OTP. */
+  signInStart: (mobile: string) => Promise<SignInStartResult>;
   signInSendOtp: (mobile: string) => Promise<void>;
   signInVerifyOtp: (mobile: string, otp: string) => Promise<SignInResult>;
   signInPassword: (username: string, password: string, preAuthToken: string) => Promise<void>;
@@ -303,6 +305,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (error: any) {
       const message = error?.response?.data?.message || error?.message || 'Login failed';
       throw new Error(message);
+    } finally {
+      set({ isLoading: false });
+    }
+  },
+
+  signInStart: async (mobile: string) => {
+    try {
+      set({ isLoading: true });
+      const response = await authApi.signinStart(mobile);
+      // NO SESSION IS STORED HERE. PASSWORD_REQUIRED only carries a
+      // short-lived token for the password step; OTP_SENT carries nothing.
+      return response.data;
+    } catch (error: any) {
+      throw new Error(extractErrorMessage(error, 'Unable to continue. Please try again.'));
     } finally {
       set({ isLoading: false });
     }

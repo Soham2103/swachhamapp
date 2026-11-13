@@ -28,6 +28,22 @@ export interface SignInResult {
 }
 
 /**
+ * What the password-first sign-in step returns.
+ *
+ * PASSWORD_REQUIRED  a business or staff number -- go straight to the password
+ *                    screen. No OTP was sent; the password is the credential.
+ * OTP_SENT           any other number (customers) -- show the OTP boxes, then
+ *                    call `signinVerifyOtp` exactly as before.
+ *
+ * No business name or email comes back here: the number has not been proven.
+ */
+export interface SignInStartResult {
+  mode: 'PASSWORD_REQUIRED' | 'OTP_SENT';
+  role?: string;
+  preAuthToken?: string;
+}
+
+/**
  * What a verified business contact number resolves to.
  *
  * NO CREDENTIAL IS IN HERE. `login_email` is the email to sign in WITH -- the
@@ -279,7 +295,20 @@ export const authApi = {
   },
 
   /**
-   * Unified sign-in, step 1. One entry point for every kind of account.
+   * Unified sign-in, step 1 (current). Business and staff numbers come back
+   * as PASSWORD_REQUIRED with no OTP sent; everyone else gets the OTP.
+   */
+  signinStart: async (mobile: string): Promise<ApiResponse<SignInStartResult>> => {
+    const response = await apiClient.post<ApiResponse<SignInStartResult>>('/api/auth/signin/start', {
+      mobile: normalizeMobile(mobile),
+      deviceId: await getDeviceId(),
+    });
+    return response.data;
+  },
+
+  /**
+   * Unified sign-in, step 1 (OTP for every number). Kept for the resend path
+   * and older flows; the sign-in screen now starts with `signinStart`.
    */
   signinSendOtp: async (mobile: string): Promise<ApiResponse<null>> => {
     // deviceId is required by the entry-OTP validators and binds the code to

@@ -39,6 +39,7 @@ import {
 } from '../middleware/auth';
 
 import {
+  startSignIn,
   resolveAfterOtp,
   completeWithPassword,
   sendBusinessSignInOtp,
@@ -758,7 +759,39 @@ router.post(
 
 
 // ======================================================
-// UNIFIED SIGN-IN — STEP 1: MOBILE OTP
+// UNIFIED SIGN-IN — STEP 1 (CURRENT APP): PASSWORD-FIRST
+//
+// Business and staff numbers go straight to the password
+// step with no OTP; every other number gets the OTP exactly
+// as /signin/send-otp sends it. See startSignIn.
+// ======================================================
+
+router.post(
+  '/signin/start',
+  authLimiter,
+  entryOtpSendValidation,
+  handleValidation,
+
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = await startSignIn(req.body.mobile, req.body.deviceId);
+      sendSuccess(
+        res,
+        result,
+        result.mode === 'PASSWORD_REQUIRED' ? 'Please enter your password.' : 'OTP sent.'
+      );
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+
+// ======================================================
+// UNIFIED SIGN-IN — STEP 1 (OLDER APP VERSIONS): MOBILE OTP
+//
+// Kept for app versions already installed on phones, which
+// still call this. New app versions call /signin/start.
 //
 // One entry point for everybody. The OTP goes out for any
 // valid number, so this cannot be used to find out which
