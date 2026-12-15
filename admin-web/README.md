@@ -25,7 +25,7 @@ Open http://localhost:5173.
 ## Deploy on Railway
 
 1. In your Railway project: **New → GitHub Repo →** this repo (adds a second service beside the backend).
-2. Service **Settings → Root Directory:** `admin-web`. `railway.json` there sets the build (`npm ci && npm run build`), the start command (`npm start`) and the `/health` check.
+2. Service **Settings → Root Directory:** `admin-web`. `railway.json` there sets the build (`npm run build`; Railway installs dependencies itself), the start command (`npm start`) and the `/health` check.
 3. **Variables:** `BACKEND_URL=https://swachhamapp2-production.up.railway.app`
    (or `http://${{<backend-service>.RAILWAY_PRIVATE_DOMAIN}}:${{<backend-service>.PORT}}` to use Railway's private network).
 4. **Settings → Networking → Generate Domain** (or add a custom domain such as `admin.swachham.co.in`).
